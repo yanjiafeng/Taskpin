@@ -303,6 +303,134 @@
     transition: opacity 150ms ease, transform 150ms ease;
   }
   .toast.visible { opacity: 1; transform: translateY(0); }
+  .masthead-actions { display: flex; flex-direction: column; align-items: stretch; gap: 9px; flex: none; }
+  .new-task-btn {
+    min-height: 44px;
+    padding: 8px 16px;
+    border: 1px solid rgba(251, 243, 223, 0.5);
+    border-radius: 4px;
+    color: var(--paper);
+    background: rgba(74, 48, 24, 0.42);
+    font-weight: 750;
+    cursor: pointer;
+  }
+  .new-task-btn:hover { background: rgba(74, 48, 24, 0.58); }
+  .task-dialog {
+    width: min(960px, calc(100vw - 40px));
+    max-height: min(860px, calc(100dvh - 40px));
+    padding: 0;
+    border: 1px solid var(--line);
+    border-radius: 6px;
+    color: var(--ink);
+    background: var(--paper);
+    box-shadow: 0 24px 70px rgba(45, 29, 14, 0.42);
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  .task-dialog::backdrop { background: rgba(45, 29, 14, 0.62); }
+  .dialog-head {
+    position: sticky;
+    top: 0;
+    z-index: 3;
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 16px;
+    padding: 20px 22px 16px;
+    border-bottom: 1px dashed var(--line);
+    background: var(--paper);
+  }
+  .dialog-head h2 { font: 700 25px/1.25 var(--hand); text-wrap: balance; }
+  .dialog-head p { margin-top: 4px; color: var(--muted); font-size: 12px; }
+  .close-dialog {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 44px;
+    height: 44px;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    color: var(--ink);
+    background: transparent;
+    font-size: 22px;
+    cursor: pointer;
+  }
+  .task-form-layout { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(260px, 0.85fr); gap: 24px; padding: 20px 22px; }
+  .task-fields { min-width: 0; }
+  .field { margin-bottom: 16px; }
+  .field label, .field-label { display: block; margin-bottom: 6px; font-size: 12px; font-weight: 750; }
+  .required { color: #9d3328; }
+  .field input, .field select, .field textarea {
+    width: 100%;
+    min-height: 44px;
+    padding: 10px 12px;
+    border: 1px solid rgba(93, 69, 38, 0.4);
+    border-radius: 4px;
+    color: var(--ink);
+    background: #fffaf0;
+    font: inherit;
+  }
+  .field textarea { min-height: 96px; resize: vertical; line-height: 1.55; }
+  .field input:focus-visible, .field select:focus-visible, .field textarea:focus-visible {
+    outline: 3px solid #174f70;
+    outline-offset: 2px;
+  }
+  .field-grid { display: grid; grid-template-columns: 1fr 130px; gap: 12px; }
+  .flow-fieldset { min-width: 0; border: 0; }
+  .flow-fieldset legend { padding: 0; }
+  .flow-options { display: grid; gap: 7px; }
+  .flow-option {
+    display: flex;
+    align-items: flex-start;
+    gap: 10px;
+    min-height: 54px;
+    padding: 10px 12px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: rgba(255, 255, 255, 0.35);
+    cursor: pointer;
+  }
+  .field .flow-option { display: flex; margin-bottom: 0; font-weight: inherit; }
+  .flow-option:has(input:checked) { border-color: #7b6420; background: var(--note-yellow); }
+  .flow-option:has(input:disabled) { cursor: not-allowed; opacity: 0.55; }
+  .field .flow-option input { flex: none; width: 18px; height: 18px; min-height: 18px; margin-top: 2px; padding: 0; accent-color: var(--sage); }
+  .flow-option strong { display: block; font-size: 13px; }
+  .flow-option small { display: block; margin-top: 2px; color: var(--muted); font-size: 11px; line-height: 1.45; }
+  .specific-flow { margin: 10px 0 0 28px; }
+  .specific-flow[hidden] { display: none; }
+  .form-note { margin-top: 14px; padding: 10px 12px; border-left: 3px solid var(--sage); color: var(--muted); background: rgba(47, 125, 79, 0.07); font-size: 11.5px; line-height: 1.55; }
+  .task-preview { min-width: 0; padding: 16px; border: 1px dashed var(--line); border-radius: 4px; background: var(--paper-deep); }
+  .task-preview h3 { font-size: 15px; }
+  .preview-mode { margin-top: 5px; color: var(--muted); font-size: 12px; line-height: 1.55; }
+  .preview-flow-name { margin-top: 14px; font: 700 20px/1.3 var(--hand); overflow-wrap: anywhere; }
+  .preview-steps { list-style: none; margin-top: 12px; }
+  .preview-steps li { position: relative; padding: 0 0 12px 23px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+  .preview-steps li::before { content: ""; position: absolute; top: 5px; left: 2px; width: 8px; height: 8px; border-radius: 50%; background: var(--blue); }
+  .preview-steps li:not(:last-child)::after { content: ""; position: absolute; top: 16px; bottom: 1px; left: 5px; border-left: 1px dashed rgba(93, 69, 38, 0.4); }
+  .preview-steps strong { display: block; color: var(--ink); font-size: 12px; }
+  .preview-empty { margin-top: 18px; padding: 14px; border: 1px dashed var(--line); color: var(--muted); background: rgba(255, 255, 255, 0.3); font-size: 12px; line-height: 1.65; }
+  .dialog-actions {
+    position: sticky;
+    bottom: 0;
+    z-index: 3;
+    display: flex;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 9px;
+    padding: 14px 22px;
+    border-top: 1px dashed var(--line);
+    background: var(--paper);
+  }
+  .secondary-btn, .start-btn {
+    min-height: 44px;
+    padding: 9px 15px;
+    border-radius: 4px;
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .secondary-btn { border: 1px solid var(--line); color: var(--ink); background: transparent; }
+  .start-btn { border: 1px solid #23633e; color: #fffdf5; background: var(--sage); }
+  .dialog-actions .primary-btn { align-self: auto; }
   noscript { display: block; padding: 20px; color: var(--ink); background: var(--note-yellow); }
   @media (max-width: 1120px) {
     .board { grid-template-columns: 225px minmax(0, 1fr); }
@@ -318,8 +446,18 @@
     body { padding: 18px 12px 40px; }
     .masthead { display: block; margin-bottom: 16px; }
     .masthead h1 { font-size: 26px; }
-    .project-chip { margin-top: 14px; min-width: 0; }
+    .masthead-actions { margin-top: 14px; }
+    .project-chip { margin-top: 0; min-width: 0; }
+    .new-task-btn { width: 100%; }
     .board { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+    .task-dialog { width: calc(100vw - 20px); max-height: calc(100dvh - 20px); }
+    .dialog-head { padding: 16px; }
+    .dialog-head h2 { font-size: 22px; }
+    .task-form-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 16px; }
+    .field-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
+    .specific-flow { margin-left: 0; }
+    .dialog-actions { position: static; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
+    .dialog-actions button { flex: 1 1 130px; }
     .inspector { grid-column: auto; }
     .workflow { padding: 20px 14px; }
     .workflow-head { display: block; }
@@ -353,9 +491,12 @@
       <h1>一个项目，多条工作路线</h1>
       <p>流程规定先做什么，角色规定谁来做。这里展示同一个软件项目的 4 条流程；选择流程查看步骤，再选择步骤查看角色分配与生效规则。</p>
     </div>
-    <div class="project-chip" aria-label="当前项目">
-      <strong>Taskpin</strong>
-      <span>软件研发 · 5 个项目角色 · 团队 v6</span>
+    <div class="masthead-actions">
+      <button class="new-task-btn" id="open-new-task" type="button">＋ 新建任务</button>
+      <div class="project-chip" aria-label="当前项目">
+        <strong>Taskpin</strong>
+        <span>软件研发 · 5 个项目角色 · 团队 v6</span>
+      </div>
     </div>
   </header>
 
@@ -396,6 +537,80 @@
       <div class="inspector-body" id="inspector-body"></div>
     </aside>
   </main>
+
+  <dialog class="task-dialog" id="task-dialog" aria-labelledby="task-dialog-title">
+    <form id="new-task-form">
+      <div class="dialog-head">
+        <div>
+          <h2 id="task-dialog-title">新建任务</h2>
+          <p>先保存任务，再决定是否启动。流程不是必填项。</p>
+        </div>
+        <button class="close-dialog" id="close-task-dialog" type="button" aria-label="关闭新建任务">×</button>
+      </div>
+      <div class="task-form-layout">
+        <div class="task-fields">
+          <div class="field">
+            <label for="task-title">任务标题 <span class="required" aria-hidden="true">*</span></label>
+            <input id="task-title" name="title" type="text" required maxlength="120" autocomplete="off" placeholder="例如：修复手机端评论不刷新…">
+          </div>
+          <div class="field-grid">
+            <div class="field">
+              <label for="task-project">所属项目</label>
+              <select id="task-project" name="project" autocomplete="off">
+                <option value="taskpin">Taskpin（软件研发）</option>
+                <option value="blank">内容周刊（未配置团队）</option>
+              </select>
+            </div>
+            <div class="field">
+              <label for="task-priority">优先级</label>
+              <select id="task-priority" name="priority">
+                <option value="normal">普通</option>
+                <option value="high">高</option>
+                <option value="low">低</option>
+              </select>
+            </div>
+          </div>
+          <div class="field">
+            <label for="task-description">任务描述</label>
+            <textarea id="task-description" name="description" placeholder="补充目标、背景、验收标准或复现步骤…"></textarea>
+          </div>
+          <fieldset class="field flow-fieldset">
+            <legend class="field-label">流程选择</legend>
+            <div class="flow-options">
+              <label class="flow-option">
+                <input type="radio" name="flow-mode" value="none" checked>
+                <span><strong>不指定流程</strong><small>保持现有行为，创建后可使用通用 Agent。</small></span>
+              </label>
+              <label class="flow-option">
+                <input type="radio" name="flow-mode" value="auto">
+                <span><strong>自动选择流程</strong><small>调度 Agent 根据标题与描述建议路线，服务端校验。</small></span>
+              </label>
+              <label class="flow-option">
+                <input type="radio" name="flow-mode" value="specific">
+                <span><strong>指定流程</strong><small>从当前项目已启用的流程中选择一条。</small></span>
+              </label>
+            </div>
+            <div class="specific-flow field" id="specific-flow-wrap" hidden>
+              <label for="task-flow">选择项目流程</label>
+              <select id="task-flow" name="workflow" autocomplete="off"></select>
+            </div>
+          </fieldset>
+          <p class="form-note" id="creation-note">仅创建不会启动 Agent。「创建并开始」是独立操作；真正启动时才锁定流程、角色与规则快照。</p>
+        </div>
+        <aside class="task-preview" aria-labelledby="preview-title">
+          <h3 id="preview-title">创建预览</h3>
+          <p class="preview-mode" id="preview-mode"></p>
+          <div id="preview-content" aria-live="polite"></div>
+        </aside>
+      </div>
+      <div class="dialog-actions">
+        <button class="secondary-btn" id="cancel-task" type="button">取消</button>
+        <button class="primary-btn" type="submit" data-action="create">仅创建任务</button>
+        <button class="start-btn" type="submit" data-action="start">创建并开始</button>
+      </div>
+    </form>
+  </dialog>
+
   <p class="demo-note">交互原型：流程配置和角色数据均为示例。真实系统启动任务时会保存流程版本、角色分配和规则快照；修改团队不会悄悄改变正在运行的任务。</p>
 </div>
 <div class="toast" id="toast" role="status" aria-live="polite"></div>
@@ -649,11 +864,117 @@
     if (event.detail === 0) stepList.querySelector(`[data-step="${currentStepId}"]`).focus({ preventScroll: true });
   });
 
-  createTask.addEventListener('click', () => {
+  const taskDialog = document.getElementById('task-dialog');
+  const newTaskForm = document.getElementById('new-task-form');
+  const taskProject = document.getElementById('task-project');
+  const taskFlow = document.getElementById('task-flow');
+  const specificFlowWrap = document.getElementById('specific-flow-wrap');
+  const previewMode = document.getElementById('preview-mode');
+  const previewContent = document.getElementById('preview-content');
+
+  function showToast(message) {
     clearTimeout(toastTimer);
-    toast.textContent = `已选择「${currentFlow().name}」。静态 demo 不创建真实任务。`;
+    toast.textContent = message;
     toast.classList.add('visible');
     toastTimer = setTimeout(() => toast.classList.remove('visible'), 3200);
+  }
+
+  function selectedFlowMode() {
+    return newTaskForm.querySelector('input[name="flow-mode"]:checked').value;
+  }
+
+  function suggestedFlow() {
+    const text = `${document.getElementById('task-title').value} ${document.getElementById('task-description').value}`;
+    if (/bug|缺陷|报错|修复/i.test(text)) return flows.find((flow) => flow.id === 'bug');
+    if (/测试|验证|回归/.test(text)) return flows.find((flow) => flow.id === 'test-only');
+    return flows.find((flow) => flow.id === 'feature');
+  }
+
+  function renderTaskPreview() {
+    const mode = selectedFlowMode();
+    const hasTeam = taskProject.value === 'taskpin';
+    specificFlowWrap.hidden = mode !== 'specific' || !hasTeam;
+    if (!hasTeam) {
+      previewMode.textContent = '基础模式 · 未配置 Agent 团队';
+      previewContent.innerHTML = '<div class="preview-empty">此项目没有角色和流程。任务仍可正常创建，并使用现有通用 Agent 执行或问答。</div>';
+      return;
+    }
+    if (mode === 'none') {
+      previewMode.textContent = '基础模式 · 不指定流程';
+      previewContent.innerHTML = '<div class="preview-empty">创建后不会自动选择角色。你可以稍后使用通用 Agent，或在任务启动前重新选择流程。</div>';
+      return;
+    }
+    if (mode === 'auto') {
+      const suggestion = suggestedFlow();
+      previewMode.textContent = '流程模式 · 由调度 Agent 建议';
+      previewContent.innerHTML = `
+        <div class="preview-flow-name">${suggestion.name}</div>
+        <p class="preview-mode">根据当前标题与描述，初步倾向这条路线。实际启动前仍由服务端校验，用户可覆盖。</p>
+        <ol class="preview-steps">${suggestion.steps.map((step) => `<li><strong>${step.title}</strong>${roleFor(step).name}</li>`).join('')}</ol>
+      `;
+      return;
+    }
+    const flow = flows.find((item) => item.id === taskFlow.value && item.status === 'enabled');
+    previewMode.textContent = '流程模式 · 用户指定';
+    previewContent.innerHTML = `
+      <div class="preview-flow-name">${flow.name}</div>
+      <p class="preview-mode">${flow.version} · 创建时不启动，点击「创建并开始」才进入第 1 步。</p>
+      <ol class="preview-steps">${flow.steps.map((step) => `<li><strong>${step.title}</strong>${typeNames[step.type]} · ${roleFor(step).name}</li>`).join('')}</ol>
+    `;
+  }
+
+  function configureFlowChoices(preselectedFlowId = null) {
+    const hasTeam = taskProject.value === 'taskpin';
+    const autoRadio = newTaskForm.querySelector('input[value="auto"]');
+    const specificRadio = newTaskForm.querySelector('input[value="specific"]');
+    autoRadio.disabled = !hasTeam;
+    specificRadio.disabled = !hasTeam;
+    taskFlow.innerHTML = flows.map((flow) => `<option value="${flow.id}"${flow.status === 'draft' ? ' disabled' : ''}>${flow.name}${flow.status === 'draft' ? '（草稿，不可选）' : ` · ${flow.steps.length} 步`}</option>`).join('');
+    const preselected = flows.find((flow) => flow.id === preselectedFlowId && flow.status === 'enabled');
+    taskFlow.value = preselected ? preselected.id : flows.find((flow) => flow.status === 'enabled').id;
+    newTaskForm.querySelector('input[value="none"]').checked = !preselected;
+    specificRadio.checked = Boolean(preselected);
+    if (!hasTeam) newTaskForm.querySelector('input[value="none"]').checked = true;
+    document.getElementById('creation-note').textContent = hasTeam
+      ? '仅创建不会启动 Agent。「创建并开始」是独立操作；真正启动时才锁定流程、角色与规则快照。'
+      : '此项目未配置团队，只能使用通用 Agent。流程选择不是创建任务的前置条件。';
+    renderTaskPreview();
+  }
+
+  function openTaskDialog(flowId = null) {
+    newTaskForm.reset();
+    taskProject.value = 'taskpin';
+    configureFlowChoices(flowId);
+    taskDialog.showModal();
+    if (matchMedia('(pointer: fine)').matches) document.getElementById('task-title').focus();
+  }
+
+  document.getElementById('open-new-task').addEventListener('click', () => openTaskDialog());
+  createTask.addEventListener('click', () => openTaskDialog(currentFlowId));
+  document.getElementById('close-task-dialog').addEventListener('click', () => taskDialog.close());
+  document.getElementById('cancel-task').addEventListener('click', () => taskDialog.close());
+  taskProject.addEventListener('change', () => configureFlowChoices());
+  newTaskForm.querySelectorAll('input[name="flow-mode"]').forEach((radio) => radio.addEventListener('change', renderTaskPreview));
+  taskFlow.addEventListener('change', renderTaskPreview);
+  document.getElementById('task-title').addEventListener('input', () => {
+    if (selectedFlowMode() === 'auto') renderTaskPreview();
+  });
+  document.getElementById('task-description').addEventListener('input', () => {
+    if (selectedFlowMode() === 'auto') renderTaskPreview();
+  });
+
+  newTaskForm.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const mode = selectedFlowMode();
+    const flowName = mode === 'specific'
+      ? flows.find((flow) => flow.id === taskFlow.value).name
+      : mode === 'auto'
+        ? `自动选择（当前倾向：${suggestedFlow().name}）`
+        : '不指定流程';
+    const action = event.submitter.dataset.action === 'start' ? '创建并开始' : '仅创建';
+    const title = document.getElementById('task-title').value.trim();
+    taskDialog.close();
+    showToast(`已模拟${action}「${title}」· ${flowName}。静态 demo 未写入真实任务。`);
   });
 
   renderFlowList();
