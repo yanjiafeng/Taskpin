@@ -1,0 +1,663 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>项目多流程与 Agent 团队 · 交互设计 Demo（任务 #330）</title>
+<style>
+  :root {
+    --cork: #c89866;
+    --paper: #fbf3df;
+    --paper-deep: #f2e3c5;
+    --ink: #4a3f30;
+    --muted: #716048;
+    --pin: #d93a2b;
+    --sage: #2f7d4f;
+    --blue: #426f86;
+    --note-yellow: #fff3a0;
+    --note-blue: #dcebf0;
+    --line: rgba(93, 69, 38, 0.28);
+    --hand: "Marker Felt", "Chalkboard SE", "Comic Sans MS", cursive;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html { scroll-behavior: smooth; }
+  body {
+    min-width: 320px;
+    padding: 28px 28px 56px;
+    color: var(--ink);
+    background-color: var(--cork);
+    background-image:
+      radial-gradient(rgba(93, 69, 38, 0.16) 1.2px, transparent 1.5px),
+      repeating-linear-gradient(0deg, rgba(93, 69, 38, 0.05) 0 2px, transparent 2px 9px);
+    background-size: 26px 26px, auto;
+    font: 14px/1.55 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+  }
+  button, a { touch-action: manipulation; -webkit-tap-highlight-color: rgba(74, 63, 48, 0.14); }
+  button { font: inherit; }
+  button:focus-visible, a:focus-visible {
+    outline: 3px solid #174f70;
+    outline-offset: 3px;
+  }
+  button:disabled { cursor: not-allowed; opacity: 0.58; }
+  .skip-link {
+    position: fixed;
+    top: 8px;
+    left: 8px;
+    z-index: 20;
+    padding: 10px 14px;
+    color: var(--ink);
+    background: var(--note-yellow);
+    transform: translateY(-160%);
+  }
+  .skip-link:focus { transform: translateY(0); }
+  .shell { max-width: 1420px; margin: 0 auto; }
+  .backlink { display: inline-block; margin-bottom: 16px; color: #4f361e; font-weight: 650; }
+  .masthead {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 24px;
+    margin-bottom: 22px;
+  }
+  .masthead h1 {
+    color: var(--paper);
+    font: 700 30px/1.2 var(--hand);
+    letter-spacing: 0.2px;
+    text-shadow: 0 2px 2px rgba(74, 48, 24, 0.3);
+    text-wrap: balance;
+  }
+  .masthead p { max-width: 720px; margin-top: 7px; color: #4f361e; font-size: 13px; line-height: 1.7; }
+  .project-chip {
+    flex: none;
+    min-width: 205px;
+    padding: 12px 16px;
+    border: 1px solid rgba(251, 243, 223, 0.35);
+    border-radius: 5px;
+    color: var(--paper);
+    background: rgba(74, 48, 24, 0.24);
+  }
+  .project-chip strong { display: block; font-size: 15px; }
+  .project-chip span { color: #f2e3c5; font-size: 12px; }
+  .board {
+    display: grid;
+    grid-template-columns: 250px minmax(380px, 1fr) 320px;
+    gap: 18px;
+    align-items: start;
+  }
+  .board > * { min-width: 0; }
+  .paper {
+    position: relative;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    background: var(--paper);
+    box-shadow: 0 3px 5px rgba(74, 48, 24, 0.18), 0 14px 24px -18px rgba(74, 48, 24, 0.65);
+  }
+  .panel-heading { padding: 18px 18px 12px; border-bottom: 1px dashed var(--line); }
+  .panel-heading h2 { font-size: 16px; text-wrap: balance; }
+  .panel-heading p { margin-top: 3px; color: var(--muted); font-size: 12px; }
+  .flow-list { list-style: none; padding: 9px; }
+  .flow-list li + li { margin-top: 5px; }
+  .flow-choice {
+    position: relative;
+    width: 100%;
+    min-height: 82px;
+    padding: 12px 12px 11px 16px;
+    border: 1px solid transparent;
+    border-radius: 3px;
+    color: var(--ink);
+    background: transparent;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }
+  .flow-choice:hover { background: rgba(200, 152, 102, 0.1); }
+  .flow-choice[aria-pressed="true"] {
+    border-color: rgba(93, 69, 38, 0.3);
+    background: var(--note-yellow);
+    box-shadow: 0 2px 5px rgba(74, 48, 24, 0.12);
+  }
+  .flow-choice[aria-pressed="true"]::before {
+    content: "";
+    position: absolute;
+    top: 14px;
+    left: -3px;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: radial-gradient(circle at 35% 30%, #ff796b, var(--pin) 60%, #a9271d);
+    box-shadow: 1px 2px 2px rgba(74, 48, 24, 0.35);
+  }
+  .flow-choice-head { display: flex; align-items: center; gap: 7px; }
+  .flow-choice strong { min-width: 0; font-size: 14px; overflow-wrap: anywhere; }
+  .flow-choice p { margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 1.45; }
+  .flow-choice small { display: block; margin-top: 6px; color: var(--muted); font: 11px var(--mono); }
+  .status {
+    display: inline-flex;
+    align-items: center;
+    flex: none;
+    width: max-content;
+    padding: 1px 7px;
+    border: 1px solid currentColor;
+    border-radius: 999px;
+    font-size: 10px;
+    font-weight: 700;
+    line-height: 1.5;
+  }
+  .status.enabled { color: var(--sage); background: rgba(47, 125, 79, 0.07); }
+  .status.draft { color: #8a5a10; background: rgba(232, 163, 61, 0.1); }
+  .flow-choice .status { margin-left: auto; }
+  .workflow { padding: 24px; }
+  .workflow::before {
+    content: "";
+    position: absolute;
+    top: -8px;
+    left: calc(50% - 42px);
+    width: 84px;
+    height: 20px;
+    background: rgba(255, 243, 160, 0.76);
+    box-shadow: 0 1px 2px rgba(74, 48, 24, 0.16);
+    transform: rotate(-1.2deg);
+  }
+  .workflow-head { display: flex; justify-content: space-between; gap: 18px; padding-bottom: 18px; border-bottom: 1px dashed var(--line); }
+  .workflow-title { min-width: 0; }
+  .workflow-title .status { margin-bottom: 7px; }
+  .workflow h2 { font: 700 25px/1.25 var(--hand); overflow-wrap: anywhere; text-wrap: balance; }
+  .workflow-description { max-width: 650px; margin-top: 7px; color: var(--muted); line-height: 1.65; }
+  .version { display: block; margin-top: 9px; color: var(--muted); font: 11px var(--mono); }
+  .primary-btn {
+    align-self: flex-start;
+    flex: none;
+    min-height: 44px;
+    padding: 9px 15px;
+    border: 1px solid #23633e;
+    border-radius: 4px;
+    color: #fffdf5;
+    background: var(--sage);
+    font-weight: 700;
+    cursor: pointer;
+  }
+  .primary-btn:not(:disabled):hover { background: #256840; }
+  .legend { display: flex; flex-wrap: wrap; gap: 8px 14px; padding: 14px 0 4px; color: var(--muted); font-size: 11px; }
+  .legend span { display: inline-flex; align-items: center; gap: 5px; }
+  .legend i { width: 9px; height: 9px; border-radius: 2px; background: var(--blue); }
+  .legend .approval i { background: #b47716; }
+  .legend .system i { background: var(--muted); }
+  .instruction { margin: 12px 0 14px; color: var(--muted); font-size: 12px; }
+  .steps { list-style: none; }
+  .step { position: relative; padding: 0 0 14px 46px; }
+  .step::before {
+    content: attr(data-number);
+    position: absolute;
+    top: 16px;
+    left: 0;
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    width: 30px;
+    height: 30px;
+    border: 2px solid var(--paper);
+    border-radius: 50%;
+    color: #fff;
+    background: var(--blue);
+    box-shadow: 0 0 0 1px var(--blue);
+    font: 700 12px var(--mono);
+    font-variant-numeric: tabular-nums;
+  }
+  .step.approval::before { background: #b47716; box-shadow: 0 0 0 1px #b47716; }
+  .step.system::before { background: var(--muted); box-shadow: 0 0 0 1px var(--muted); }
+  .step:not(:last-child)::after {
+    content: "";
+    position: absolute;
+    top: 48px;
+    bottom: -2px;
+    left: 14px;
+    border-left: 2px dashed rgba(93, 69, 38, 0.35);
+  }
+  .step-button {
+    width: 100%;
+    min-height: 88px;
+    padding: 13px 15px;
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    color: var(--ink);
+    background: #fffaf0;
+    text-align: left;
+    cursor: pointer;
+    transition: background-color 140ms ease, border-color 140ms ease;
+  }
+  .step-button:hover { border-color: rgba(93, 69, 38, 0.55); }
+  .step.active .step-button { border-color: #7b6420; background: var(--note-yellow); box-shadow: 2px 3px 0 rgba(93, 69, 38, 0.12); }
+  .step-top { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
+  .step-top strong { font-size: 15px; }
+  .node-tag {
+    display: inline-block;
+    padding: 1px 6px;
+    border: 1px solid currentColor;
+    border-radius: 2px;
+    color: var(--blue);
+    font-size: 10px;
+    font-weight: 750;
+  }
+  .approval .node-tag { color: #8a5a10; }
+  .system .node-tag { color: var(--muted); }
+  .gate-tag { margin-left: auto; color: #9d3328; font-size: 11px; font-weight: 700; }
+  .step-summary { display: block; margin-top: 6px; color: var(--muted); font-size: 12.5px; line-height: 1.55; }
+  .step-assignment { display: block; margin-top: 8px; color: var(--ink); font-size: 12px; font-weight: 650; }
+  .failure-route {
+    display: inline-block;
+    margin: -4px 0 0 15px;
+    padding: 3px 8px;
+    border-left: 2px solid var(--pin);
+    color: #8d362d;
+    background: rgba(217, 58, 43, 0.07);
+    font-size: 11px;
+  }
+  .inspector { overflow: hidden; }
+  .inspector-body { padding: 17px 18px 20px; }
+  .role-title-row { display: flex; align-items: flex-start; gap: 10px; }
+  .role-mark {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 34px;
+    height: 34px;
+    border: 1px solid rgba(66, 111, 134, 0.45);
+    border-radius: 50%;
+    color: var(--blue);
+    background: var(--note-blue);
+    font: 700 17px var(--hand);
+  }
+  .role-title-row h3 { font-size: 18px; line-height: 1.3; overflow-wrap: anywhere; text-wrap: balance; }
+  .role-title-row p { margin-top: 2px; color: var(--muted); font-size: 11px; }
+  .role-description { margin: 14px 0; color: var(--muted); font-size: 13px; line-height: 1.65; }
+  .assignment-box { margin: 13px 0; padding: 10px 12px; border-left: 3px solid var(--blue); background: rgba(66, 111, 134, 0.08); }
+  .assignment-box strong { display: block; font-size: 12px; }
+  .assignment-box span { display: block; margin-top: 3px; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+  .contract { margin-top: 15px; }
+  .contract h4, .rules h4 { margin-bottom: 7px; font-size: 12px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 5px; }
+  .chip { padding: 2px 8px; border: 1px solid var(--line); border-radius: 999px; color: var(--muted); background: rgba(255, 255, 255, 0.45); font-size: 11px; overflow-wrap: anywhere; }
+  .rules { margin-top: 17px; padding-top: 15px; border-top: 1px dashed var(--line); }
+  .rules ul { list-style: none; }
+  .rules li { position: relative; padding: 0 0 8px 14px; color: var(--muted); font-size: 12px; line-height: 1.55; }
+  .rules li::before { content: ""; position: absolute; top: 7px; left: 1px; width: 5px; height: 5px; border-radius: 50%; background: var(--pin); }
+  .source { display: block; margin-top: 9px; color: var(--muted); font: 10.5px/1.55 var(--mono); overflow-wrap: anywhere; }
+  .snapshot-note { margin-top: 14px; padding: 10px 12px; color: var(--muted); background: var(--paper-deep); font-size: 11px; line-height: 1.55; }
+  .demo-note { max-width: 920px; margin: 22px auto 0; color: #4f361e; font-size: 12px; line-height: 1.7; text-align: center; }
+  .toast {
+    position: fixed;
+    right: 22px;
+    bottom: 22px;
+    z-index: 10;
+    max-width: min(390px, calc(100vw - 32px));
+    padding: 12px 16px;
+    border: 1px solid var(--line);
+    border-radius: 4px;
+    color: var(--ink);
+    background: var(--note-yellow);
+    box-shadow: 0 5px 20px rgba(74, 48, 24, 0.3);
+    opacity: 0;
+    pointer-events: none;
+    transform: translateY(8px);
+    transition: opacity 150ms ease, transform 150ms ease;
+  }
+  .toast.visible { opacity: 1; transform: translateY(0); }
+  noscript { display: block; padding: 20px; color: var(--ink); background: var(--note-yellow); }
+  @media (max-width: 1120px) {
+    .board { grid-template-columns: 225px minmax(0, 1fr); }
+    .inspector { grid-column: 1 / -1; }
+    .inspector-body { display: grid; grid-template-columns: minmax(180px, 0.8fr) minmax(240px, 1.2fr); gap: 0 28px; }
+    .role-title-row, .role-description, .assignment-box { grid-column: 1; }
+    .contract, .rules, .snapshot-note { grid-column: 2; }
+    .contract { grid-row: 1 / span 2; margin-top: 0; }
+    .rules { grid-row: 3 / span 2; }
+    .snapshot-note { grid-row: 5; }
+  }
+  @media (max-width: 768px) {
+    body { padding: 18px 12px 40px; }
+    .masthead { display: block; margin-bottom: 16px; }
+    .masthead h1 { font-size: 26px; }
+    .project-chip { margin-top: 14px; min-width: 0; }
+    .board { grid-template-columns: minmax(0, 1fr); gap: 14px; }
+    .inspector { grid-column: auto; }
+    .workflow { padding: 20px 14px; }
+    .workflow-head { display: block; }
+    .primary-btn { width: 100%; margin-top: 15px; }
+    .flow-list { display: grid; gap: 7px; }
+    .flow-list li + li { margin-top: 0; }
+    .flow-choice { min-height: 74px; }
+    .step { padding-left: 38px; }
+    .step::before { left: 0; width: 26px; height: 26px; }
+    .step:not(:last-child)::after { left: 12px; top: 44px; }
+    .step-button { min-height: 64px; padding: 12px; }
+    .step-summary { display: none; }
+    .step.active .step-summary { display: block; }
+    .gate-tag { width: 100%; margin: 2px 0 0; }
+    .inspector-body { display: block; padding: 16px; }
+    .contract { margin-top: 15px; }
+    .toast { right: 16px; bottom: 16px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    html { scroll-behavior: auto; }
+    .flow-choice, .step-button, .toast { transition: none; }
+  }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#main">跳到主要内容</a>
+<div class="shell">
+  <a class="backlink" href="./index.html">← 返回 demos 索引</a>
+  <header class="masthead">
+    <div>
+      <h1>一个项目，多条工作路线</h1>
+      <p>流程规定先做什么，角色规定谁来做。这里展示同一个软件项目的 4 条流程；选择流程查看步骤，再选择步骤查看角色分配与生效规则。</p>
+    </div>
+    <div class="project-chip" aria-label="当前项目">
+      <strong>Taskpin</strong>
+      <span>软件研发 · 5 个项目角色 · 团队 v6</span>
+    </div>
+  </header>
+
+  <noscript>此静态 demo 需要启用 JavaScript 才能切换流程与步骤。</noscript>
+  <main class="board" id="main">
+    <nav class="paper" aria-labelledby="flows-heading">
+      <div class="panel-heading">
+        <h2 id="flows-heading">项目流程</h2>
+        <p>4 条路线 · 3 条已启用 · 1 条草稿</p>
+      </div>
+      <ul class="flow-list" id="flow-list"></ul>
+    </nav>
+
+    <section class="paper workflow" aria-labelledby="workflow-title">
+      <div class="workflow-head">
+        <div class="workflow-title">
+          <span class="status enabled" id="workflow-status"></span>
+          <h2 id="workflow-title"></h2>
+          <p class="workflow-description" id="workflow-description"></p>
+          <span class="version" id="workflow-version"></span>
+        </div>
+        <button class="primary-btn" id="create-task" type="button"></button>
+      </div>
+      <div class="legend" aria-label="节点图例">
+        <span class="role"><i aria-hidden="true"></i>角色执行</span>
+        <span class="approval"><i aria-hidden="true"></i>人工审批</span>
+        <span class="system"><i aria-hidden="true"></i>系统节点</span>
+      </div>
+      <p class="instruction">选择任意步骤，右侧会显示责任方、交付契约和规则来源。</p>
+      <ol class="steps" id="step-list"></ol>
+    </section>
+
+    <aside class="paper inspector" aria-labelledby="inspector-heading">
+      <div class="panel-heading">
+        <h2 id="inspector-heading">步骤责任与规则</h2>
+        <p id="inspector-step"></p>
+      </div>
+      <div class="inspector-body" id="inspector-body"></div>
+    </aside>
+  </main>
+  <p class="demo-note">交互原型：流程配置和角色数据均为示例。真实系统启动任务时会保存流程版本、角色分配和规则快照；修改团队不会悄悄改变正在运行的任务。</p>
+</div>
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script>
+  const roles = {
+    requirements: {
+      name: '需求 Agent',
+      short: '需',
+      subtitle: 'kimi · 项目默认模型',
+      assignment: '固定项目角色',
+      assignmentDetail: 'requirements',
+      description: '调研相关代码，与用户澄清目标、边界和约束，把结论整理成可验收的需求。',
+      rules: ['缺少验收标准时先提问，不进入开发', '参考 CODEMAP，按需读取代码与历史任务', '输出需求说明、规则约束和开发计划'],
+      source: '.taskpin/agents/requirements/ROLE.md'
+    },
+    development: {
+      name: '开发 Agent',
+      short: '开',
+      subtitle: 'codex · 项目默认模型',
+      assignment: '固定项目角色',
+      assignmentDetail: 'development',
+      description: '按照已确认的需求实现改动，自测并提交可审查的代码，不负责独立验收。',
+      rules: ['用户明确说「开工」后才修改代码', '遵循项目开发规范并运行相关测试', '交付变更摘要、提交号和自测结果'],
+      source: '.taskpin/agents/development/ROLE.md'
+    },
+    testingPool: {
+      name: '验证角色池',
+      short: '验',
+      subtitle: '测试 Agent / QA 复核',
+      assignment: '按能力动态分配',
+      assignmentDetail: 'required: test_execution',
+      description: '由编排器从具备验证能力的启用角色中选择；用户可手动覆盖，测试保持独立判断。',
+      rules: ['根据验收标准列出测试用例', '记录命令、预期、实际结果和失败复现', '失败时交回修复步骤，不直接修改业务代码'],
+      source: '.taskpin/agents/testing/ROLE.md'
+    },
+    deployment: {
+      name: '发布 Agent',
+      short: '发',
+      subtitle: 'reasonix · 受限权限',
+      assignment: '固定项目角色',
+      assignmentDetail: 'deployment · 高风险能力',
+      description: '仅在独立批准后执行环境白名单内的发布命令，并验证健康状态和回滚路径。',
+      rules: ['每次生产发布前必须获得用户批准', '只执行 environments.json 允许的命令', '记录版本、健康检查和回滚信息'],
+      source: '.taskpin/agents/deployment/ROLE.md'
+    }
+  };
+
+  const approval = {
+    name: '等待用户决定',
+    short: '批',
+    subtitle: '人工节点 · 不启动 Agent',
+    assignment: '无需角色',
+    assignmentDetail: '由服务端编排器处理',
+    description: '流程暂停在这里，只有用户执行明确的批准操作才会继续。模型不能代替用户确认。',
+    rules: ['批准记录写入任务审计历史', '答复或超时不会改变批准语义', '运行中的流程版本保持锁定'],
+    source: '服务端审批节点'
+  };
+
+  const system = {
+    name: '服务端编排器',
+    short: '系',
+    subtitle: '系统节点 · 不启动 Agent',
+    assignment: '无需角色',
+    assignmentDetail: '由 Taskpin 服务端执行',
+    description: '处理确定性的状态记录、环境准备和流程推进，不消耗模型调用。',
+    rules: ['校验角色与权限配置', '保存执行状态和恢复信息', '把结果广播到看板'],
+    source: '服务端系统节点'
+  };
+
+  const flows = [
+    {
+      id: 'feature',
+      name: '新功能交付',
+      description: '从想法澄清到独立验证，适合需要完整交付的普通开发任务。',
+      summary: '需求确认后开发，测试通过再验收。',
+      status: 'enabled',
+      statusText: '已启用',
+      version: '流程 v3 · 6 个步骤',
+      steps: [
+        { id: 'requirements', type: 'role', title: '澄清需求', summary: '调研代码，补齐目标、约束与验收标准。', role: 'requirements', inputs: ['用户想法', 'CODEMAP'], outputs: ['需求说明', '验收标准'] },
+        { id: 'approval', type: 'approval', title: '确认开工', summary: '用户确认需求并明确允许实现。', role: 'approval', inputs: ['需求说明'], outputs: ['开工批准'] },
+        { id: 'development', type: 'role', title: '开发实现', summary: '修改代码、自测、提交并写回开发交付。', role: 'development', inputs: ['已确认需求', '项目规则'], outputs: ['代码提交', '自测摘要'] },
+        { id: 'testing', type: 'role', title: '独立验证', summary: '按验收标准测试，失败时带回报告退回开发。', role: 'testingPool', inputs: ['代码提交', '验收标准'], outputs: ['测试用例', '验证报告'], failure: '验证失败 → 返回「开发实现」，最多自动往返 2 次' },
+        { id: 'review', type: 'approval', title: '用户验收', summary: '用户检查交付结果，决定是否接受。', role: 'approval', inputs: ['开发交付', '验证报告'], outputs: ['验收结论'] },
+        { id: 'deployment', type: 'role', title: '部署发布', summary: '需要发布时单独批准，执行后检查健康状态。', role: 'deployment', inputs: ['已验收版本', '发布批准'], outputs: ['发布记录', '回滚信息'], gate: '执行前再次批准' }
+      ]
+    },
+    {
+      id: 'bug',
+      name: 'Bug 修复',
+      description: '默认由测试角色先复现，再交开发定位修复，最后验证原始问题与相关回归。',
+      summary: '先复现，再修复，最后独立回归。',
+      status: 'enabled',
+      statusText: '已启用',
+      version: '流程 v2 · 4 个步骤',
+      steps: [
+        { id: 'reproduce', type: 'role', title: '复现缺陷', summary: '补齐环境、步骤和预期结果，形成回归用例。', role: 'testingPool', inputs: ['Bug 报告', '日志与截图'], outputs: ['复现记录', '回归用例'] },
+        { id: 'fix', type: 'role', title: '定位与修复', summary: '根据复现记录定位根因，做最小修复并自测。', role: 'development', inputs: ['复现记录', '回归用例'], outputs: ['修复提交', '根因摘要'] },
+        { id: 'regression', type: 'role', title: '回归验证', summary: '验证原始 Bug，并检查受影响的相关能力。', role: 'testingPool', inputs: ['修复提交', '回归用例'], outputs: ['回归报告'], failure: '仍可复现 → 返回「定位与修复」并附上最新报告' },
+        { id: 'review', type: 'approval', title: '用户验收', summary: '由用户确认问题已经解决。', role: 'approval', inputs: ['修复提交', '回归报告'], outputs: ['验收结论'] }
+      ]
+    },
+    {
+      id: 'hotfix',
+      name: '紧急 Hotfix',
+      description: '缩短需求路径但保留验证和发布审批，目前仍在草稿阶段。',
+      summary: '用于紧急修复；草稿暂不能创建任务。',
+      status: 'draft',
+      statusText: '草稿',
+      version: '流程 v1 草稿 · 5 个步骤',
+      steps: [
+        { id: 'triage', type: 'role', title: '确认影响', summary: '快速确认严重度、影响范围与最小修复边界。', role: 'development', inputs: ['故障报告'], outputs: ['影响判断', '修复边界'] },
+        { id: 'fix', type: 'role', title: '紧急修复', summary: '实现最小修复并记录临时取舍。', role: 'development', inputs: ['修复边界'], outputs: ['修复提交', '风险说明'] },
+        { id: 'verify', type: 'role', title: '紧急回归', summary: '验证故障消除及最关键的相关路径。', role: 'testingPool', inputs: ['修复提交'], outputs: ['紧急回归报告'] },
+        { id: 'release-approval', type: 'approval', title: '批准发布', summary: '展示版本、风险和命令，等待用户明确批准。', role: 'approval', inputs: ['回归报告', '发布计划'], outputs: ['发布批准'] },
+        { id: 'release', type: 'role', title: '发布与观察', summary: '执行白名单命令，检查健康状态并准备回滚。', role: 'deployment', inputs: ['发布批准'], outputs: ['发布记录', '观察报告'], gate: '高风险节点' }
+      ]
+    },
+    {
+      id: 'test-only',
+      name: '只跑测试',
+      description: '不修改业务代码，只准备验证环境、执行测试并输出可复现的报告。',
+      summary: '单角色工作也能保存为可复用流程。',
+      status: 'enabled',
+      statusText: '已启用',
+      version: '流程 v1 · 3 个步骤',
+      steps: [
+        { id: 'prepare', type: 'system', title: '准备验证环境', summary: '校验项目配置并保存本次代码与规则版本。', role: 'system', inputs: ['当前代码版本'], outputs: ['环境快照'] },
+        { id: 'verify', type: 'role', title: '执行验证', summary: '从具备测试能力的角色中分配执行者。', role: 'testingPool', inputs: ['环境快照', '验证目标'], outputs: ['测试用例', '验证报告'] },
+        { id: 'report', type: 'system', title: '归档测试报告', summary: '把结果写回任务并广播看板更新。', role: 'system', inputs: ['验证报告'], outputs: ['任务交付记录'] }
+      ]
+    }
+  ];
+
+  const flowList = document.getElementById('flow-list');
+  const stepList = document.getElementById('step-list');
+  const inspectorBody = document.getElementById('inspector-body');
+  const createTask = document.getElementById('create-task');
+  const toast = document.getElementById('toast');
+  const initialParams = new URLSearchParams(location.hash.slice(1));
+  let currentFlowId = flows.some((flow) => flow.id === initialParams.get('flow')) ? initialParams.get('flow') : flows[0].id;
+  let currentStepId = initialParams.get('step');
+  let toastTimer;
+
+  const typeNames = { role: '角色', approval: '审批', system: '系统' };
+
+  function currentFlow() {
+    return flows.find((flow) => flow.id === currentFlowId);
+  }
+
+  function roleFor(step) {
+    return step.type === 'approval' ? approval : step.type === 'system' ? system : roles[step.role];
+  }
+
+  function updateHash() {
+    const hash = `flow=${encodeURIComponent(currentFlowId)}&step=${encodeURIComponent(currentStepId)}`;
+    history.replaceState(null, '', `${location.pathname}${location.search}#${hash}`);
+  }
+
+  function renderFlowList() {
+    flowList.innerHTML = flows.map((flow) => `
+      <li>
+        <button class="flow-choice" type="button" data-flow="${flow.id}" aria-pressed="${flow.id === currentFlowId}">
+          <span class="flow-choice-head">
+            <strong>${flow.name}</strong>
+            <span class="status ${flow.status}">${flow.statusText}</span>
+          </span>
+          <p>${flow.summary}</p>
+          <small>${flow.version}</small>
+        </button>
+      </li>
+    `).join('');
+  }
+
+  function renderWorkflow() {
+    const flow = currentFlow();
+    if (!flow.steps.some((step) => step.id === currentStepId)) currentStepId = flow.steps[0].id;
+    const status = document.getElementById('workflow-status');
+    status.className = `status ${flow.status}`;
+    status.textContent = flow.statusText;
+    document.getElementById('workflow-title').textContent = flow.name;
+    document.getElementById('workflow-description').textContent = flow.description;
+    document.getElementById('workflow-version').textContent = `${flow.version} · 启动时锁定快照`;
+    createTask.textContent = flow.status === 'draft' ? '草稿不可创建' : '用此流程创建任务';
+    createTask.disabled = flow.status === 'draft';
+    createTask.title = flow.status === 'draft' ? '流程启用后才能创建任务' : '';
+
+    stepList.innerHTML = flow.steps.map((step, index) => {
+      const role = roleFor(step);
+      return `
+        <li class="step ${step.type}${step.id === currentStepId ? ' active' : ''}" data-number="${index + 1}">
+          <button class="step-button" type="button" data-step="${step.id}" aria-pressed="${step.id === currentStepId}">
+            <span class="step-top">
+              <strong>${step.title}</strong>
+              <span class="node-tag">${typeNames[step.type]}</span>
+              ${step.gate ? `<span class="gate-tag">${step.gate}</span>` : ''}
+            </span>
+            <span class="step-summary">${step.summary}</span>
+            <span class="step-assignment">${role.assignment}：${role.name}</span>
+          </button>
+          ${step.failure ? `<span class="failure-route">${step.failure}</span>` : ''}
+        </li>
+      `;
+    }).join('');
+    renderInspector();
+    updateHash();
+  }
+
+  function renderInspector() {
+    const flow = currentFlow();
+    const stepIndex = flow.steps.findIndex((step) => step.id === currentStepId);
+    const step = flow.steps[stepIndex];
+    const role = roleFor(step);
+    document.getElementById('inspector-step').textContent = `${flow.name} · 第 ${stepIndex + 1} 步「${step.title}」`;
+    inspectorBody.innerHTML = `
+      <div class="role-title-row">
+        <span class="role-mark" aria-hidden="true">${role.short}</span>
+        <div><h3>${role.name}</h3><p>${role.subtitle}</p></div>
+      </div>
+      <p class="role-description">${role.description}</p>
+      <div class="assignment-box"><strong>${role.assignment}</strong><span>${role.assignmentDetail}</span></div>
+      <div class="contract">
+        <h4>输入 → 输出</h4>
+        <div class="chips">${step.inputs.map((item) => `<span class="chip">${item}</span>`).join('')}<span class="chip" aria-hidden="true">→</span>${step.outputs.map((item) => `<span class="chip">${item}</span>`).join('')}</div>
+      </div>
+      <div class="rules">
+        <h4>生效规则摘要</h4>
+        <ul>${role.rules.map((rule) => `<li>${rule}</li>`).join('')}</ul>
+        <code class="source">${role.source}</code>
+      </div>
+      <p class="snapshot-note">此步骤使用团队 v6 的规则快照。输入输出由步骤契约定义，角色可以替换，交付责任不能省略。</p>
+    `;
+  }
+
+  flowList.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-flow]');
+    if (!button) return;
+    currentFlowId = button.dataset.flow;
+    currentStepId = currentFlow().steps[0].id;
+    renderFlowList();
+    renderWorkflow();
+    if (event.detail === 0) flowList.querySelector(`[data-flow="${currentFlowId}"]`).focus({ preventScroll: true });
+  });
+
+  stepList.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-step]');
+    if (!button) return;
+    currentStepId = button.dataset.step;
+    renderWorkflow();
+    if (event.detail === 0) stepList.querySelector(`[data-step="${currentStepId}"]`).focus({ preventScroll: true });
+  });
+
+  createTask.addEventListener('click', () => {
+    clearTimeout(toastTimer);
+    toast.textContent = `已选择「${currentFlow().name}」。静态 demo 不创建真实任务。`;
+    toast.classList.add('visible');
+    toastTimer = setTimeout(() => toast.classList.remove('visible'), 3200);
+  });
+
+  renderFlowList();
+  renderWorkflow();
+</script>
+</body>
+</html>
