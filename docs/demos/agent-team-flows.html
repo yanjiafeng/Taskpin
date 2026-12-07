@@ -409,6 +409,21 @@
   .preview-steps li:not(:last-child)::after { content: ""; position: absolute; top: 16px; bottom: 1px; left: 5px; border-left: 1px dashed rgba(93, 69, 38, 0.4); }
   .preview-steps strong { display: block; color: var(--ink); font-size: 12px; }
   .preview-empty { margin-top: 18px; padding: 14px; border: 1px dashed var(--line); color: var(--muted); background: rgba(255, 255, 255, 0.3); font-size: 12px; line-height: 1.65; }
+  .auto-confirm-box { margin-top: 14px; padding: 12px; border: 1px solid #b47716; border-radius: 4px; background: rgba(255, 243, 160, 0.48); }
+  .auto-confirm-box p { color: var(--muted); font-size: 11.5px; line-height: 1.55; }
+  .confirm-flow-btn {
+    width: 100%;
+    min-height: 44px;
+    margin-top: 9px;
+    padding: 8px 12px;
+    border: 1px solid #7b6420;
+    border-radius: 4px;
+    color: var(--ink);
+    background: var(--note-yellow);
+    font-weight: 750;
+    cursor: pointer;
+  }
+  .confirm-flow-btn[aria-pressed="true"] { border-color: var(--sage); color: #23633e; background: rgba(47, 125, 79, 0.1); }
   .dialog-actions {
     position: sticky;
     bottom: 0;
@@ -871,6 +886,8 @@
   const specificFlowWrap = document.getElementById('specific-flow-wrap');
   const previewMode = document.getElementById('preview-mode');
   const previewContent = document.getElementById('preview-content');
+  const createAndStart = newTaskForm.querySelector('[data-action="start"]');
+  let autoConfirmedFlowId = null;
 
   function showToast(message) {
     clearTimeout(toastTimer);
@@ -890,9 +907,19 @@
     return flows.find((flow) => flow.id === 'feature');
   }
 
+  function updateAutoStartState() {
+    const waitingForConfirmation = taskProject.value === 'taskpin'
+      && selectedFlowMode() === 'auto'
+      && autoConfirmedFlowId !== suggestedFlow().id;
+    createAndStart.disabled = waitingForConfirmation;
+    createAndStart.title = waitingForConfirmation ? '请先在创建预览中确认自动选择的流程' : '';
+  }
+
   function renderTaskPreview() {
     const mode = selectedFlowMode();
     const hasTeam = taskProject.value === 'taskpin';
+    if (mode === 'auto' && autoConfirmedFlowId && autoConfirmedFlowId !== suggestedFlow().id) autoConfirmedFlowId = null;
+    updateAutoStartState();
     specificFlowWrap.hidden = mode !== 'specific' || !hasTeam;
     if (!hasTeam) {
       previewMode.textContent = '基础模式 · 未配置 Agent 团队';
@@ -906,10 +933,15 @@
     }
     if (mode === 'auto') {
       const suggestion = suggestedFlow();
-      previewMode.textContent = '流程模式 · 由调度 Agent 建议';
+      const confirmed = autoConfirmedFlowId === suggestion.id;
+      previewMode.textContent = '流程模式 · 调度 Agent 建议，用户确认';
       previewContent.innerHTML = `
         <div class="preview-flow-name">${suggestion.name}</div>
-        <p class="preview-mode">根据当前标题与描述，初步倾向这条路线。实际启动前仍由服务端校验，用户可覆盖。</p>
+        <p class="preview-mode">根据当前标题与描述，初步倾向这条路线。用户确认前不会启动，仍可改用手动指定。</p>
+        <div class="auto-confirm-box">
+          <p>${confirmed ? '路线已确认；若后续建议路线改变，需要重新确认。' : '请检查步骤是否正确。确认后才能「创建并开始」；仅创建会保存为待确认状态。'}</p>
+          <button class="confirm-flow-btn" id="confirm-auto-flow" type="button" aria-pressed="${confirmed}">${confirmed ? '✓ 已确认这条流程' : `确认使用「${suggestion.name}」`}</button>
+        </div>
         <ol class="preview-steps">${suggestion.steps.map((step) => `<li><strong>${step.title}</strong>${roleFor(step).name}</li>`).join('')}</ol>
       `;
       return;
@@ -924,6 +956,7 @@
   }
 
   function configureFlowChoices(preselectedFlowId = null) {
+    autoConfirmedFlowId = null;
     const hasTeam = taskProject.value === 'taskpin';
     const autoRadio = newTaskForm.querySelector('input[value="auto"]');
     const specificRadio = newTaskForm.querySelector('input[value="specific"]');
@@ -956,6 +989,11 @@
   taskProject.addEventListener('change', () => configureFlowChoices());
   newTaskForm.querySelectorAll('input[name="flow-mode"]').forEach((radio) => radio.addEventListener('change', renderTaskPreview));
   taskFlow.addEventListener('change', renderTaskPreview);
+  previewContent.addEventListener('click', (event) => {
+    if (!event.target.closest('#confirm-auto-flow')) return;
+    autoConfirmedFlowId = suggestedFlow().id;
+    renderTaskPreview();
+  });
   document.getElementById('task-title').addEventListener('input', () => {
     if (selectedFlowMode() === 'auto') renderTaskPreview();
   });
@@ -969,7 +1007,9 @@
     const flowName = mode === 'specific'
       ? flows.find((flow) => flow.id === taskFlow.value).name
       : mode === 'auto'
-        ? `自动选择（当前倾向：${suggestedFlow().name}）`
+        ? autoConfirmedFlowId === suggestedFlow().id
+          ? `自动选择已确认：${suggestedFlow().name}`
+          : '自动选择（待用户确认）'
         : '不指定流程';
     const action = event.submitter.dataset.action === 'start' ? '创建并开始' : '仅创建';
     const title = document.getElementById('task-title').value.trim();
