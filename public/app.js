@@ -1220,6 +1220,8 @@ function renderDrawer() {
 
   const commentHtml = (c) => {
     const isQuestion = c.author === 'agent' && c.body.trimStart().startsWith('[提问]');
+    // 上下文压缩护栏的系统提示（预警/达到停止阈值/历史压缩提示）：红框醒目，普通系统通知仍是灰字虚框
+    const isCompaction = c.author === 'system' && c.body.includes('压缩');
     // 附件分流渲染：图片内联缩略图（点开灯箱），文件渲染为可下载的纸条文件卡。
     // 历史数据是纯路径字符串（只有图片），按扩展名推断
     const LEGACY_IMAGE_EXT = new Set(['png', 'jpg', 'jpeg', 'gif', 'webp']);
@@ -1241,8 +1243,8 @@ function renderDrawer() {
       }
     }
     return `
-    <div class="comment${isQuestion ? ' question' : ''}${c.author === 'user' ? ' from-user' : ''}${c.author === 'system' ? ' from-system' : ''}">
-      <div class="who"><span class="author ${esc(c.author)}">${c.author === 'agent' ? 'Agent' : c.author === 'system' ? '系统' : '用户'}</span>${isQuestion ? '<span class="q-badge">等你答复</span>' : ''}<span>${esc(fmtLocal(c.created_at))}</span></div>
+    <div class="comment${isQuestion ? ' question' : ''}${isCompaction ? ' compaction' : ''}${c.author === 'user' ? ' from-user' : ''}${c.author === 'system' ? ' from-system' : ''}">
+      <div class="who"><span class="author ${esc(c.author)}">${c.author === 'agent' ? 'Agent' : c.author === 'system' ? '系统' : '用户'}</span>${isQuestion ? '<span class="q-badge">等你答复</span>' : ''}${isCompaction ? '<span class="comp-badge">⚠ 上下文压缩</span>' : ''}<span>${esc(fmtLocal(c.created_at))}</span></div>
       <div class="body">${md(c.body)}</div>
       ${imgHtml.length ? `<div class="comment-imgs">${imgHtml.join('')}</div>` : ''}
       ${fileHtml.length ? `<div class="comment-files">${fileHtml.join('')}</div>` : ''}

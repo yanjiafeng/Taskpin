@@ -4,7 +4,7 @@
 import { spawn } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { getTask, updateTask, claimTask, addComment, setTaskThread, setTaskLastRun, setTaskUsage, setTaskExecOpts, listTasks, defaultDbPath, resolveMainDir, getSettings, recentMemories, searchMemories, confirmMerge, AGENT_NAMES, DbError } from './db.mjs';
 import { notifyTaskFinished } from './notify.mjs';
@@ -76,7 +76,7 @@ const REASONIX_MODE_MAP = { 'read-only': 'plan', 'workspace-write': 'auto', 'dan
 
 // 各 agent 在执行弹框里可选的思考/权限档位（GET /api/agent-options 下发给前端）。
 // yolo = 全自动跳过审批（codex：--dangerously-bypass-approvals-and-sandbox；reasonix：bypassPermissions；
-// kimi 不支持：-p 与 -y/--auto 互斥，0.36.0 实测）。
+// kimi 不支持：-p 与 -y/--auto 互斥，0.36.0 / 2.7.1 实测）。
 // 模型清单是动态的，由 getAgentOptions() 读各家 CLI 本地配置补齐，这里只列档位。
 export const AGENT_OPTIONS = {
   codex: { efforts: EFFORTS, permissions: [...CODEX_SANDBOXES, 'yolo'] },
@@ -140,12 +140,11 @@ export function getAgentOptions() {
   };
 }
 
-// 从 CLI 输出中识别会话 id（输出滚动截断，必须边收边解析）。取最后一处匹配而非首处：
-// kimi 的 "To resume this session" 横幅在进程末尾才打印，而输出里可能混入 agent 引用
-// 看板旧评论（runner 评论尾部含 resume 行）的同类行——首匹配会把别的任务的会话 id 误存到本任务
+// Codex / Reasonix 从 CLI 输出识别会话 id（输出滚动截断，必须边收边解析，取最后一处匹配）。
+// Kimi 的工具输出可能原样带出其他任务的 resume 行，不能据此认领会话；统一按 state.json
+// 定位本进程的新会话，续跑则直接使用 resumeId。
 const SESSION_PATTERNS = {
   codex: /session id: ([0-9a-f-]{36})/g,
-  kimi: /kimi -r (session_[0-9a-f-]+)/g,
   reasonix: /"session_id":"([^"]+)"/g, // stream-json 事件流末尾的 {"type":"result"} 结果行
   // dsh headless 只在结束时打印最终 assistant 文本，无会话 id 可解析 → 不支持续跑
 };
@@ -249,7 +248,7 @@ function buildCommand(agent, prompt, cwd, dbDir, { model, effort, permission, re
     return { cmd, args, cwd };
   }
   if (agent === 'kimi') {
-    // 注意：kimi 的 -p 不能与 --auto/-y 组合（0.36.0 实测报错 Cannot combine --prompt with --yolo）；
+    // 注意：kimi 的 -p 不能与 --auto/-y 组合（0.36.0 / 2.7.1 实测报错 Cannot combine --prompt with --yolo）；
     // kimi 的自动审批由 ~/.kimi-code/config.toml 的 default_permission_mode 控制，看板侧无法按次指定
     const args = [];
     if (resumeId) args.push('-S', resumeId);
@@ -444,7 +443,7 @@ function buildPrompt(task, projectPaths, { resume, mode, templates, agent, memor
 export function createRunner({ db, broadcast, dbPath, spawnFn = spawn, reapGraceMs = 10_000, reapPollMs = 2_000, compactionPollMs = 30_000, kimiHome = join(homedir(), '.kimi-code') } = {}) {
   const runs = new Map(); // taskId -> {task_id, agent, pid, started_at, proc, output}
 
-  function publicRun({ proc, output, watcher, compactionWatcher, ...pub }) {
+  function publicRun({ proc, output, watcher, compactionWatcher, runCwd, spawnedAt, ...pub }) {
     return { ...pub, output_tail: output.trim().split('\n').slice(-5).join('\n') };
   }
 
@@ -456,7 +455,7 @@ export function createRunner({ db, broadcast, dbPath, spawnFn = spawn, reapGrace
   function output(taskId) {
     const run = runs.get(taskId);
     if (!run) return null;
-    const { proc, watcher, compactionWatcher, ...pub } = run;
+    const { proc, watcher, compactionWatcher, runCwd, spawnedAt, ...pub } = run;
     return { ...pub };
   }
 
@@ -530,6 +529,7 @@ export function createRunner({ db, broadcast, dbPath, spawnFn = spawn, reapGrace
     // 残留任务（卡片无执行中样式却停在进行中列）
     let proc;
     let runCwd = null;
+    let spawnedAt = 0;
     try {
       const project = db.prepare('SELECT name, paths, main_dir FROM projects WHERE id = ?').get(task.project_id);
       const projectPaths = JSON.parse(project?.paths || '[]');
@@ -546,6 +546,7 @@ export function createRunner({ db, broadcast, dbPath, spawnFn = spawn, reapGrace
       });
       const { cmd, args, env } = buildCommand(agent, prompt, cwd, dbDir, { ...options, resumeId });
 
+      spawnedAt = Date.now();
       proc = spawnFn(cmd, args, { cwd, env: env ? { ...process.env, ...env } : process.env, stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (err) {
       try {
@@ -558,7 +559,7 @@ export function createRunner({ db, broadcast, dbPath, spawnFn = spawn, reapGrace
       throw err;
     }
     const mode = [execMode === 'qa' ? '问答' : execMode === 'merge' ? '融合' : null, options.model, options.effort, options.permission, resumeId ? '续跑' : null].filter(Boolean).join(' · ');
-    const run = { task_id: taskId, agent, mode, pid: proc.pid, started_at: new Date().toISOString(), proc, output: '', sessionId: null, resumeId, stopping: false };
+    const run = { task_id: taskId, agent, mode, pid: proc.pid, started_at: new Date().toISOString(), proc, output: '', sessionId: agent === 'kimi' ? resumeId : null, resumeId, runCwd, spawnedAt, stopping: false };
     runs.set(taskId, run);
     // kimi 上下文压缩护栏：会话日志里 full_compaction 每出现一次 = 上下文被「摘要的摘要」替换一轮，
     // 编码质量随次数漂移。计数口径是**本轮执行的增量**——发现会话日志时先记基线（续跑会继承会话的
@@ -568,7 +569,6 @@ export function createRunner({ db, broadcast, dbPath, spawnFn = spawn, reapGrace
     // 循环会原地打转）。其余 agent 的压缩信号各异，暂只覆盖 kimi
     const guard = { ...COMPACTION_GUARD_DEFAULT, ...(settings.compaction_guard || {}) };
     if (agent === 'kimi' && guard.enabled) {
-      const spawnedAt = Date.now();
       let warned = false;
       let historyNoted = false;
       let sessionLog = null;
@@ -579,6 +579,7 @@ export function createRunner({ db, broadcast, dbPath, spawnFn = spawn, reapGrace
           if (!sessionLog) {
             const dir = findKimiSessionDir(kimiHome, { cwd: runCwd, sinceMs: spawnedAt, resumeId });
             if (!dir) return; // 会话目录尚未创建，下轮再试
+            run.sessionId = basename(dir);
             sessionLog = join(dir, 'logs', 'kimi-code.log');
             // 基线口径：续跑（resumeId）继承会话历史，以发现时的累计数为基线，旧账不算本轮；
             // 新会话目录就是本进程创建的，里面的压缩必然全是本轮的，基线固定 0
@@ -653,7 +654,7 @@ export function createRunner({ db, broadcast, dbPath, spawnFn = spawn, reapGrace
     } catch { /* 任务可能已被删除 */ }
     const onData = (d) => {
       run.output = (run.output + d).slice(-OUTPUT_CAP);
-      // 每块都重扫并取最后一处匹配（见 SESSION_PATTERNS 注释）：末尾的横幅才是本进程自己的会话
+      // 每块都重扫并取最后一处匹配，避免 64KB 滚动截断后丢失已经出现的会话 ID
       const re = SESSION_PATTERNS[agent];
       if (!re) return;
       re.lastIndex = 0;
@@ -675,6 +676,11 @@ export function createRunner({ db, broadcast, dbPath, spawnFn = spawn, reapGrace
     runs.delete(taskId);
     clearInterval(run.watcher); // 自动回收的轮询随 run 一并清理
     clearInterval(run.compactionWatcher); // 压缩护栏的轮询一并清理
+    // Kimi 被停止时不会打印自己的 resume 横幅；从会话目录取回本进程实际使用的 id。
+    if (run.agent === 'kimi' && !run.sessionId) {
+      const dir = findKimiSessionDir(kimiHome, { cwd: run.runCwd, sinceMs: run.spawnedAt, resumeId: run.resumeId });
+      if (dir) run.sessionId = basename(dir);
+    }
     // 记录 CLI 会话 id（带 agent 前缀），同 agent 打回重做时续跑
     if (run.sessionId) {
       // reasonix 的 --resume 要会话文件完整路径，按 session_id 定位；找不到就不存（靠评论继承）

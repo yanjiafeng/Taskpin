@@ -884,6 +884,22 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
 }
 .comment .body .md-table th { background: rgba(122, 84, 50, 0.1); font-weight: 700; }
 .comment.question .body { border-left: 3px solid var(--amber); background: rgba(232, 163, 61, 0.12); }
+/* 上下文压缩护栏的系统提示（预警/停止阈值/历史压缩提示）：红框醒目，压过 from-system 的灰字虚框 */
+.comment.compaction .body {
+  border: 1.5px solid var(--pin);
+  border-style: solid;
+  background: rgba(217, 58, 43, 0.08);
+  color: var(--ink);
+}
+.comment.compaction .comp-badge {
+  color: var(--pin-dark);
+  font-weight: 700;
+  font-size: 11px;
+  border: 1px solid rgba(217, 58, 43, 0.6);
+  border-radius: 999px;
+  padding: 0 7px;
+  background: rgba(217, 58, 43, 0.12);
+}
 .comment.question .q-badge {
   color: #8a5a10;
   font-weight: 700;

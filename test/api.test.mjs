@@ -483,7 +483,14 @@ test('execute：启动、查重、停止、退出写评论', async () => {
     procs.push({ proc: p, cmd, args, opts });
     return p;
   };
-  const app = createApp({ dbPath: ':memory:', spawnFn: fakeSpawn });
+  const kimiHome = mkdtempSync(join(tmpdir(), 'tb-exec-kimi-'));
+  let tmpMain;
+  const mockKimiSession = (id, createdAt = Date.now()) => {
+    const dir = join(kimiHome, 'sessions', 'wd_test', id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, 'state.json'), JSON.stringify({ cwd: tmpMain, createdAt }));
+  };
+  const app = createApp({ dbPath: ':memory:', spawnFn: fakeSpawn, kimiHome });
   const srv = app.server;
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const b = `http://127.0.0.1:${srv.address().port}`;
@@ -497,7 +504,7 @@ test('execute：启动、查重、停止、退出写评论', async () => {
   };
   try {
     // 主目录隔离到临时目录，避免测试在用户目录下建文件夹
-    const tmpMain = mkdtempSync(join(tmpdir(), 'tb-exec-'));
+    tmpMain = mkdtempSync(join(tmpdir(), 'tb-exec-'));
     await rq('PATCH', '/api/projects/1', { main_dir: tmpMain });
 
     const created = await rq('POST', '/api/tasks', { project_id: 1, title: '执行任务' });
@@ -599,10 +606,13 @@ test('execute：启动、查重、停止、退出写评论', async () => {
 
     // 跨 agent：上次是 codex，这次 kimi → 无法续跑，开新会话（靠评论继承记忆）
     const ksid = 'session_3e124846-d732-43c4-9ff5-f9c835778467';
+    const oldKsid = 'session_deadc0de-0000-0000-0000-00000000ffff';
     await rq('POST', `/api/tasks/${t3id}/execute`, { agent: 'kimi' });
     assert.ok(!procs[6].args.includes('-S')); // kimi 不续 codex 的会话
-    // 输出里混入 agent 引用旧评论的 resume 行时，必须取最后一处匹配（首匹配会把别的任务的会话 id 误存到本任务）
-    procs[6].proc.stdout.emit('data', Buffer.from(`旧评论引用：To resume this session: kimi -r session_deadc0de-0000-0000-0000-00000000ffff\n`));
+    mockKimiSession(oldKsid, Date.now() - 100_000);
+    mockKimiSession(ksid);
+    // 工具输出里的旧 resume 行不参与会话识别；真实会话由本轮 state.json 定位
+    procs[6].proc.stdout.emit('data', Buffer.from(`To resume this session: kimi -r ${oldKsid}\n`));
     procs[6].proc.stdout.emit('data', Buffer.from(`To resume this session: kimi -r ${ksid}\n`));
     procs[6].proc.emit('exit', 0);
     const afterK = await rq('GET', `/api/tasks/${t3id}`);
@@ -685,6 +695,7 @@ test('execute：启动、查重、停止、退出写评论', async () => {
     procs[12].proc.emit('exit', 0);
 
     rmSync(tmpMain, { recursive: true, force: true });
+    rmSync(kimiHome, { recursive: true, force: true });
 
     // 新建不能落在 done（必须走验收流程）
     const asDone = await rq('POST', '/api/tasks', { project_id: 1, title: 'x', status: 'done' });
@@ -761,6 +772,21 @@ test('execute：启动、查重、停止、退出写评论', async () => {
     const ryargs = procs[17].args;
     assert.equal(ryargs[ryargs.indexOf('--permission-mode') + 1], 'bypassPermissions');
     procs[17].proc.emit('exit', 0);
+
+    // #315 回归：新 Kimi 会话的工具输出带出 #306 的旧 resume 行，手动停止没有自己的最终横幅；
+    // 必须按本轮 state.json 保存 b774 会话，不能把 6db 旧会话串到本任务
+    const stopped = await rq('POST', '/api/tasks', { project_id: 1, title: '停止时不串会话' });
+    const stoppedId = stopped.data.id;
+    await rq('POST', `/api/tasks/${stoppedId}/execute`, { agent: 'kimi' });
+    const stoppedSid = 'session_b77480ea-ec8c-4a1e-a00b-664830ad15fb';
+    const otherTaskSid = 'session_6db167b9-54fb-4aaf-8972-0c1e5130f4bf';
+    mockKimiSession(otherTaskSid, Date.now() - 100_000);
+    mockKimiSession(stoppedSid);
+    procs[18].proc.stdout.emit('data', Buffer.from(`To resume this session: kimi -r ${otherTaskSid}\n`));
+    await rq('DELETE', `/api/tasks/${stoppedId}/run`);
+    const stoppedDetail = await rq('GET', `/api/tasks/${stoppedId}`);
+    assert.equal(stoppedDetail.data.thread_id, `kimi:${stoppedSid}`);
+    assert.notEqual(stoppedDetail.data.thread_id, `kimi:${otherTaskSid}`);
   } finally {
     srv.close();
   }
@@ -847,7 +873,8 @@ test('execute：续跑会话被另一任务的活跃执行占用时 409（不流
     procs.push({ proc: p, cmd, args, opts });
     return p;
   };
-  const app = createApp({ dbPath: ':memory:', spawnFn: fakeSpawn });
+  const kimiHome = mkdtempSync(join(tmpdir(), 'tb-lock-kimi-'));
+  const app = createApp({ dbPath: ':memory:', spawnFn: fakeSpawn, kimiHome });
   const srv = app.server;
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const b = `http://127.0.0.1:${srv.address().port}`;
@@ -870,6 +897,9 @@ test('execute：续跑会话被另一任务的活跃执行占用时 409（不流
       const id = t.data.id;
       await rq('POST', `/api/tasks/${id}/execute`, { agent: 'kimi' });
       const p = procs[procs.length - 1];
+      const sessionDir = join(kimiHome, 'sessions', 'wd_test', ksid);
+      mkdirSync(sessionDir, { recursive: true });
+      writeFileSync(join(sessionDir, 'state.json'), JSON.stringify({ cwd: tmpMain, createdAt: Date.now() }));
       p.proc.stdout.emit('data', Buffer.from(`To resume this session: kimi -r ${ksid}\n`));
       p.proc.emit('exit', 0);
       return id;
@@ -897,6 +927,7 @@ test('execute：续跑会话被另一任务的活跃执行占用时 409（不流
     assert.equal(ok.status, 202);
     procs[procs.length - 1].proc.emit('exit', 0);
     rmSync(tmpMain, { recursive: true, force: true });
+    rmSync(kimiHome, { recursive: true, force: true });
   } finally {
     srv.close();
   }
