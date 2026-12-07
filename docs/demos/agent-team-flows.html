@@ -471,9 +471,16 @@
   .role-editor input[readonly] { color: var(--muted); background: var(--paper-deep); font-family: var(--mono); }
   .role-toggle { display: flex; align-items: center; gap: 9px; min-height: 44px; margin: 4px 0 16px; font-weight: 700; cursor: pointer; }
   .role-toggle input { width: 20px; height: 20px; accent-color: var(--sage); }
-  .capability-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-bottom: 16px; }
-  .capability-option { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); background: rgba(255, 255, 255, 0.3); font-size: 12px; cursor: pointer; }
-  .capability-option input { width: 18px; height: 18px; accent-color: var(--sage); }
+  .field-help { margin: -2px 0 10px; color: var(--muted); font-size: 11.5px; line-height: 1.55; }
+  .capability-chips { display: flex; flex-wrap: wrap; gap: 7px; min-height: 40px; margin-bottom: 10px; }
+  .capability-chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; padding: 3px 4px 3px 10px; border: 1px solid rgba(66, 111, 134, 0.4); border-radius: 999px; color: var(--ink); background: var(--note-blue); font-size: 12px; }
+  .capability-chip > span { overflow-wrap: anywhere; }
+  .capability-chip.high-risk { border-color: rgba(157, 51, 40, 0.5); color: #8d362d; background: rgba(217, 58, 43, 0.08); }
+  .capability-chip button { flex: none; width: 32px; height: 32px; border: 0; border-radius: 50%; color: inherit; background: transparent; font-size: 17px; cursor: pointer; }
+  .capability-chip button:hover { background: rgba(74, 63, 48, 0.1); }
+  .capability-add-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 8px; }
+  .capability-add-row button { min-height: 44px; padding: 8px 14px; border: 1px solid var(--blue); border-radius: 4px; color: var(--blue); background: rgba(66, 111, 134, 0.07); font-weight: 750; cursor: pointer; }
+  .capability-feedback { min-height: 18px; margin-top: 5px; color: #8d362d; font-size: 11px; }
   .role-source { display: block; margin: -6px 0 16px; color: var(--muted); font: 11px var(--mono); overflow-wrap: anywhere; }
   .role-usage { margin-top: 4px; padding: 12px; border: 1px dashed var(--line); border-radius: 4px; }
   .role-usage strong { display: block; margin-bottom: 7px; font-size: 12px; }
@@ -498,7 +505,7 @@
     .new-task-btn { width: 100%; }
     .board { grid-template-columns: minmax(0, 1fr); gap: 14px; }
     .task-dialog { width: calc(100vw - 20px); max-height: calc(100dvh - 20px); }
-    .dialog-head { padding: 16px; }
+    .dialog-head { position: static; padding: 16px; }
     .dialog-head h2 { font-size: 22px; }
     .task-form-layout { grid-template-columns: minmax(0, 1fr); gap: 16px; padding: 16px; }
     .field-grid { grid-template-columns: minmax(0, 1fr); gap: 0; }
@@ -515,7 +522,7 @@
     .role-mini-actions { margin-top: 12px; }
     .role-form-grid { grid-template-columns: minmax(0, 1fr); }
     .role-form-grid .wide { grid-column: auto; }
-    .capability-grid { grid-template-columns: minmax(0, 1fr); }
+    .capability-add-row { grid-template-columns: minmax(0, 1fr); }
     .role-draft-note { width: 100%; margin: 0 0 6px; }
     .inspector { grid-column: auto; }
     .workflow { padding: 20px 14px; }
@@ -730,13 +737,24 @@
             <label class="role-toggle"><input id="managed-role-enabled" type="checkbox"> 启用此角色</label>
           </div>
           <div class="field wide">
-            <span class="field-label">能力声明</span>
-            <div class="capability-grid">
-              <label class="capability-option"><input type="checkbox" value="repo_read"> 读取项目代码</label>
-              <label class="capability-option"><input type="checkbox" value="repo_write"> 修改项目代码</label>
-              <label class="capability-option"><input type="checkbox" value="artifact_write"> 写看板交付物</label>
-              <label class="capability-option"><input type="checkbox" value="production_deploy"> 生产发布（高风险）</label>
+            <label class="field-label" for="new-capability">能力声明</label>
+            <p class="field-help">常用能力只是建议；可添加项目自定义能力，删除标签即可移除。</p>
+            <div class="capability-chips" id="managed-role-capabilities"></div>
+            <div class="capability-add-row">
+              <input id="new-capability" list="capability-suggestions" autocomplete="off" maxlength="40" placeholder="例如 browser_use、data_query 或 文献检索…">
+              <button id="add-capability" type="button">添加能力</button>
             </div>
+            <datalist id="capability-suggestions">
+              <option value="repo_read">读取项目代码</option>
+              <option value="repo_write">修改项目代码</option>
+              <option value="artifact_write">写看板交付物</option>
+              <option value="production_deploy">生产发布（高风险）</option>
+              <option value="browser_use">使用浏览器</option>
+              <option value="web_search">联网检索</option>
+              <option value="shell_exec">执行命令</option>
+              <option value="data_query">查询数据</option>
+            </datalist>
+            <p class="capability-feedback" id="capability-feedback" role="status"></p>
           </div>
           <div class="field wide">
             <label for="managed-role-rules">ROLE.md 规则草稿</label>
@@ -1159,9 +1177,46 @@
   let roleDraft = [];
   let currentManagedRoleKey = null;
   let roleDirty = false;
+  const capabilityLabels = {
+    repo_read: 'repo_read · 读取代码',
+    repo_write: 'repo_write · 修改代码',
+    artifact_write: 'artifact_write · 写交付物',
+    production_deploy: 'production_deploy · 生产发布（高风险）',
+    browser_use: 'browser_use · 使用浏览器',
+    web_search: 'web_search · 联网检索',
+    shell_exec: 'shell_exec · 执行命令',
+    data_query: 'data_query · 查询数据'
+  };
 
   function managedRole() {
     return roleDraft.find((role) => role.key === currentManagedRoleKey);
+  }
+
+  function renderManagedCapabilities() {
+    const container = document.getElementById('managed-role-capabilities');
+    container.innerHTML = '';
+    const role = managedRole();
+    if (!role.capabilities.length) {
+      const empty = document.createElement('span');
+      empty.className = 'field-help';
+      empty.textContent = '尚未声明能力，可在下方添加项目自定义能力。';
+      container.appendChild(empty);
+      return;
+    }
+    role.capabilities.forEach((capability) => {
+      const chip = document.createElement('span');
+      chip.className = `capability-chip${capability === 'production_deploy' ? ' high-risk' : ''}`;
+      chip.dataset.capability = capability;
+      const label = document.createElement('span');
+      label.textContent = capabilityLabels[capability] || capability;
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.dataset.removeCapability = capability;
+      remove.setAttribute('aria-label', `移除能力 ${label.textContent}`);
+      remove.textContent = '×';
+      chip.append(label, remove);
+      container.appendChild(chip);
+    });
   }
 
   function renderManagedRoleList() {
@@ -1182,7 +1237,6 @@
     role.model = document.getElementById('managed-role-model').value;
     role.permission = document.getElementById('managed-role-permission').value;
     role.enabled = document.getElementById('managed-role-enabled').checked;
-    role.capabilities = [...roleForm.querySelectorAll('.capability-option input:checked')].map((input) => input.value);
     role.rules = document.getElementById('managed-role-rules').value;
     roleDirty = true;
   }
@@ -1199,7 +1253,9 @@
     document.getElementById('managed-role-permission').value = role.permission;
     document.getElementById('managed-role-enabled').checked = role.enabled;
     document.getElementById('managed-role-enabled').disabled = role.archived;
-    roleForm.querySelectorAll('.capability-option input').forEach((input) => { input.checked = role.capabilities.includes(input.value); });
+    document.getElementById('new-capability').value = '';
+    document.getElementById('capability-feedback').textContent = '';
+    renderManagedCapabilities();
     document.getElementById('managed-role-rules').value = role.rules;
     document.getElementById('managed-role-heading').textContent = role.name || '未命名角色';
     document.getElementById('managed-role-state').textContent = role.archived ? '已归档 · 仅保留历史引用' : `${role.key} · 修改进入团队草稿`;
@@ -1235,6 +1291,40 @@
     readManagedRoleForm();
     document.getElementById('managed-role-heading').textContent = managedRole().name || '未命名角色';
     renderManagedRoleList();
+  });
+
+  function addCustomCapability() {
+    readManagedRoleForm();
+    const input = document.getElementById('new-capability');
+    const feedback = document.getElementById('capability-feedback');
+    const capability = input.value.trim().replace(/\s+/g, '_');
+    if (!capability) {
+      feedback.textContent = '请输入能力名称。';
+      return;
+    }
+    if (managedRole().capabilities.some((item) => item.toLowerCase() === capability.toLowerCase())) {
+      feedback.textContent = '该能力已存在，无需重复添加。';
+      return;
+    }
+    managedRole().capabilities.push(capability);
+    input.value = '';
+    feedback.textContent = '';
+    renderManagedCapabilities();
+  }
+
+  document.getElementById('add-capability').addEventListener('click', addCustomCapability);
+  document.getElementById('new-capability').addEventListener('keydown', (event) => {
+    if (event.key !== 'Enter') return;
+    event.preventDefault();
+    addCustomCapability();
+  });
+  document.getElementById('managed-role-capabilities').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-remove-capability]');
+    if (!button) return;
+    readManagedRoleForm();
+    const role = managedRole();
+    role.capabilities = role.capabilities.filter((capability) => capability !== button.dataset.removeCapability);
+    renderManagedCapabilities();
   });
 
   document.getElementById('add-role').addEventListener('click', () => {
