@@ -304,6 +304,8 @@
   }
   .toast.visible { opacity: 1; transform: translateY(0); }
   .masthead-actions { display: flex; flex-direction: column; align-items: stretch; gap: 9px; flex: none; }
+  .team-actions { display: flex; gap: 8px; }
+  .team-actions .new-task-btn { flex: 1; white-space: nowrap; }
   .new-task-btn {
     min-height: 44px;
     padding: 8px 16px;
@@ -446,6 +448,36 @@
   .secondary-btn { border: 1px solid var(--line); color: var(--ink); background: transparent; }
   .start-btn { border: 1px solid #23633e; color: #fffdf5; background: var(--sage); }
   .dialog-actions .primary-btn { align-self: auto; }
+  .role-dialog { width: min(1080px, calc(100vw - 40px)); }
+  .role-manager-layout { display: grid; grid-template-columns: 245px minmax(0, 1fr); min-height: 540px; }
+  .role-manager-sidebar { padding: 14px; border-right: 1px dashed var(--line); background: var(--paper-deep); }
+  .add-role-btn { width: 100%; min-height: 44px; margin-bottom: 12px; border: 1px dashed var(--sage); border-radius: 4px; color: #23633e; background: rgba(47, 125, 79, 0.06); font-weight: 750; cursor: pointer; }
+  .managed-role-list { display: grid; gap: 7px; }
+  .managed-role-btn { width: 100%; min-height: 62px; padding: 9px 11px; border: 1px solid transparent; border-radius: 4px; color: var(--ink); background: transparent; text-align: left; cursor: pointer; }
+  .managed-role-btn.active { border-color: #7b6420; background: var(--note-yellow); }
+  .managed-role-btn strong { display: block; overflow-wrap: anywhere; }
+  .managed-role-btn small { display: block; margin-top: 3px; color: var(--muted); font-size: 11px; }
+  .managed-role-btn.archived { opacity: 0.55; }
+  .role-editor { min-width: 0; padding: 20px 22px; }
+  .role-editor-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 18px; }
+  .role-editor-head h3 { font-size: 19px; overflow-wrap: anywhere; }
+  .role-editor-head p { margin-top: 3px; color: var(--muted); font-size: 11px; }
+  .role-mini-actions { display: flex; flex-wrap: wrap; gap: 7px; }
+  .role-mini-actions button { min-height: 40px; padding: 7px 10px; border: 1px solid var(--line); border-radius: 4px; color: var(--ink); background: transparent; font-size: 12px; cursor: pointer; }
+  .role-mini-actions .archive-role { color: #9d3328; border-color: rgba(157, 51, 40, 0.4); }
+  .role-form-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 14px; }
+  .role-form-grid .wide { grid-column: 1 / -1; }
+  .role-editor textarea.role-rules { min-height: 160px; font: 12px/1.65 var(--mono); }
+  .role-editor input[readonly] { color: var(--muted); background: var(--paper-deep); font-family: var(--mono); }
+  .role-toggle { display: flex; align-items: center; gap: 9px; min-height: 44px; margin: 4px 0 16px; font-weight: 700; cursor: pointer; }
+  .role-toggle input { width: 20px; height: 20px; accent-color: var(--sage); }
+  .capability-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; margin-bottom: 16px; }
+  .capability-option { display: flex; align-items: center; gap: 8px; min-height: 44px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 4px; color: var(--muted); background: rgba(255, 255, 255, 0.3); font-size: 12px; cursor: pointer; }
+  .capability-option input { width: 18px; height: 18px; accent-color: var(--sage); }
+  .role-source { display: block; margin: -6px 0 16px; color: var(--muted); font: 11px var(--mono); overflow-wrap: anywhere; }
+  .role-usage { margin-top: 4px; padding: 12px; border: 1px dashed var(--line); border-radius: 4px; }
+  .role-usage strong { display: block; margin-bottom: 7px; font-size: 12px; }
+  .role-draft-note { align-self: center; margin-right: auto; color: var(--muted); font-size: 11px; }
   noscript { display: block; padding: 20px; color: var(--ink); background: var(--note-yellow); }
   @media (max-width: 1120px) {
     .board { grid-template-columns: 225px minmax(0, 1fr); }
@@ -473,6 +505,18 @@
     .specific-flow { margin-left: 0; }
     .dialog-actions { position: static; padding: 12px 16px calc(12px + env(safe-area-inset-bottom)); }
     .dialog-actions button { flex: 1 1 130px; }
+    .role-dialog { width: calc(100vw - 20px); }
+    .role-manager-layout { grid-template-columns: minmax(0, 1fr); }
+    .role-manager-sidebar { border-right: 0; border-bottom: 1px dashed var(--line); }
+    .managed-role-list { grid-template-columns: 1fr 1fr; }
+    .managed-role-btn { min-height: 68px; }
+    .role-editor { padding: 16px; }
+    .role-editor-head { display: block; }
+    .role-mini-actions { margin-top: 12px; }
+    .role-form-grid { grid-template-columns: minmax(0, 1fr); }
+    .role-form-grid .wide { grid-column: auto; }
+    .capability-grid { grid-template-columns: minmax(0, 1fr); }
+    .role-draft-note { width: 100%; margin: 0 0 6px; }
     .inspector { grid-column: auto; }
     .workflow { padding: 20px 14px; }
     .workflow-head { display: block; }
@@ -507,7 +551,10 @@
       <p>流程规定先做什么，角色规定谁来做。这里展示同一个软件项目的 4 条流程；选择流程查看步骤，再选择步骤查看角色分配与生效规则。</p>
     </div>
     <div class="masthead-actions">
-      <button class="new-task-btn" id="open-new-task" type="button">＋ 新建任务</button>
+      <div class="team-actions">
+        <button class="new-task-btn" id="open-new-task" type="button">＋ 新建任务</button>
+        <button class="new-task-btn" id="open-role-manager" type="button">维护角色</button>
+      </div>
       <div class="project-chip" aria-label="当前项目">
         <strong>Taskpin</strong>
         <span>软件研发 · 5 个项目角色 · 团队 v6</span>
@@ -624,6 +671,88 @@
         <button class="start-btn" type="submit" data-action="start">创建并开始</button>
       </div>
     </form>
+  </dialog>
+
+  <dialog class="task-dialog role-dialog" id="role-dialog" aria-labelledby="role-dialog-title">
+    <div class="dialog-head">
+      <div>
+        <h2 id="role-dialog-title">维护 Agent 团队</h2>
+        <p>当前生效：团队 v6。修改先进入草稿，发布后只影响之后启动的任务。</p>
+      </div>
+      <button class="close-dialog" id="close-role-dialog" type="button" aria-label="关闭角色维护">×</button>
+    </div>
+    <div class="role-manager-layout">
+      <aside class="role-manager-sidebar" aria-label="项目角色列表">
+        <button class="add-role-btn" id="add-role" type="button">＋ 新增角色</button>
+        <div class="managed-role-list" id="managed-role-list"></div>
+      </aside>
+      <form class="role-editor" id="role-form">
+        <div class="role-editor-head">
+          <div><h3 id="managed-role-heading">角色配置</h3><p id="managed-role-state"></p></div>
+          <div class="role-mini-actions">
+            <button id="copy-role" type="button">复制角色</button>
+            <button class="archive-role" id="archive-role" type="button">归档角色</button>
+          </div>
+        </div>
+        <div class="role-form-grid">
+          <div class="field">
+            <label for="managed-role-name">显示名称</label>
+            <input id="managed-role-name" name="role-name" required autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="managed-role-key">稳定 role_key</label>
+            <input id="managed-role-key" name="role-key" readonly autocomplete="off">
+          </div>
+          <div class="field wide">
+            <label for="managed-role-description">职责说明</label>
+            <textarea id="managed-role-description" name="role-description"></textarea>
+          </div>
+          <div class="field">
+            <label for="managed-role-agent">底层 Agent</label>
+            <select id="managed-role-agent" name="role-agent">
+              <option value="kimi">kimi</option><option value="codex">codex</option><option value="reasonix">reasonix</option><option value="dsh">dsh</option>
+            </select>
+          </div>
+          <div class="field">
+            <label for="managed-role-model">模型</label>
+            <input id="managed-role-model" name="role-model" autocomplete="off">
+          </div>
+          <div class="field">
+            <label for="managed-role-permission">默认权限</label>
+            <select id="managed-role-permission" name="role-permission">
+              <option value="read-only">read-only · 只读</option>
+              <option value="workspace-write">workspace-write · 工作区可写</option>
+              <option value="danger-full-access">danger-full-access · 高风险</option>
+            </select>
+          </div>
+          <div class="field">
+            <span class="field-label">角色状态</span>
+            <label class="role-toggle"><input id="managed-role-enabled" type="checkbox"> 启用此角色</label>
+          </div>
+          <div class="field wide">
+            <span class="field-label">能力声明</span>
+            <div class="capability-grid">
+              <label class="capability-option"><input type="checkbox" value="repo_read"> 读取项目代码</label>
+              <label class="capability-option"><input type="checkbox" value="repo_write"> 修改项目代码</label>
+              <label class="capability-option"><input type="checkbox" value="artifact_write"> 写看板交付物</label>
+              <label class="capability-option"><input type="checkbox" value="production_deploy"> 生产发布（高风险）</label>
+            </div>
+          </div>
+          <div class="field wide">
+            <label for="managed-role-rules">ROLE.md 规则草稿</label>
+            <textarea class="role-rules" id="managed-role-rules" name="role-rules" spellcheck="false"></textarea>
+          </div>
+        </div>
+        <code class="role-source" id="managed-role-source"></code>
+        <div class="role-usage"><strong>被以下流程引用</strong><div class="chips" id="managed-role-usage"></div></div>
+      </form>
+    </div>
+    <div class="dialog-actions">
+      <span class="role-draft-note" id="role-draft-note">静态演示：修改只保留在当前弹窗，不写入真实文件。</span>
+      <button class="secondary-btn" id="cancel-role-manager" type="button">关闭并丢弃草稿</button>
+      <button class="secondary-btn" id="save-role-draft" type="button">保存草稿</button>
+      <button class="start-btn" id="publish-role-team" type="button">发布团队 v7</button>
+    </div>
   </dialog>
 
   <p class="demo-note">交互原型：流程配置和角色数据均为示例。真实系统启动任务时会保存流程版本、角色分配和规则快照；修改团队不会悄悄改变正在运行的任务。</p>
@@ -1015,6 +1144,141 @@
     const title = document.getElementById('task-title').value.trim();
     taskDialog.close();
     showToast(`已模拟${action}「${title}」· ${flowName}。静态 demo 未写入真实任务。`);
+  });
+
+  const managedRoles = [
+    { key: 'requirements', name: '需求 Agent', agent: 'kimi', model: '项目默认模型', permission: 'read-only', enabled: true, archived: false, capabilities: ['repo_read', 'artifact_write'], description: '调研相关代码，澄清目标、边界、约束和验收标准。', rules: '1. 只调研和提问，不修改项目代码\n2. 参考 CODEMAP 与历史任务\n3. 输出需求说明和验收标准', usedBy: ['新功能交付'], source: '.taskpin/agents/requirements/ROLE.md' },
+    { key: 'development', name: '开发 Agent', agent: 'codex', model: '项目默认模型', permission: 'workspace-write', enabled: true, archived: false, capabilities: ['repo_read', 'repo_write', 'artifact_write'], description: '按照已确认的需求实现改动，自测并提交可审查的代码。', rules: '1. 用户明确开工后才修改代码\n2. 遵循项目开发规范\n3. 交付提交号和自测摘要', usedBy: ['新功能交付', 'Bug 修复', '紧急 Hotfix'], source: '.taskpin/agents/development/ROLE.md' },
+    { key: 'testing', name: '测试 Agent', agent: 'kimi', model: '项目默认模型', permission: 'workspace-write', enabled: true, archived: false, capabilities: ['repo_read', 'artifact_write'], description: '独立执行测试并输出可复现的验证报告，不修改业务代码。', rules: '1. 根据验收标准设计用例\n2. 记录预期与实际结果\n3. 失败交回修复步骤', usedBy: ['新功能交付', 'Bug 修复', '只跑测试'], source: '.taskpin/agents/testing/ROLE.md' },
+    { key: 'qa_review', name: 'QA 复核', agent: 'reasonix', model: '项目默认模型', permission: 'read-only', enabled: true, archived: false, capabilities: ['repo_read', 'artifact_write'], description: '从独立视角复核高风险改动和测试覆盖，可作为验证角色候选。', rules: '1. 保持验证独立性\n2. 关注遗漏的回归风险\n3. 不直接修改业务代码', usedBy: ['新功能交付', 'Bug 修复'], source: '.taskpin/agents/qa_review/ROLE.md' },
+    { key: 'deployment', name: '发布 Agent', agent: 'reasonix', model: '项目默认模型', permission: 'danger-full-access', enabled: false, archived: false, capabilities: ['repo_read', 'artifact_write', 'production_deploy'], description: '仅在独立批准后执行环境白名单内的发布命令并检查健康状态。', rules: '1. 每次生产发布前必须批准\n2. 只执行 environments.json 白名单\n3. 记录健康检查与回滚信息', usedBy: ['新功能交付', '紧急 Hotfix'], source: '.taskpin/agents/deployment/ROLE.md' }
+  ];
+  const roleDialog = document.getElementById('role-dialog');
+  const roleForm = document.getElementById('role-form');
+  const managedRoleList = document.getElementById('managed-role-list');
+  let roleDraft = [];
+  let currentManagedRoleKey = null;
+  let roleDirty = false;
+
+  function managedRole() {
+    return roleDraft.find((role) => role.key === currentManagedRoleKey);
+  }
+
+  function renderManagedRoleList() {
+    managedRoleList.innerHTML = roleDraft.map((role) => `
+      <button class="managed-role-btn${role.key === currentManagedRoleKey ? ' active' : ''}${role.archived ? ' archived' : ''}" type="button" data-managed-role="${role.key}">
+        <strong>${role.name || '未命名角色'}</strong>
+        <small>${role.archived ? '已归档' : role.enabled ? '已启用' : '已停用'} · ${role.agent}</small>
+      </button>
+    `).join('');
+  }
+
+  function readManagedRoleForm() {
+    const role = managedRole();
+    if (!role) return;
+    role.name = document.getElementById('managed-role-name').value.trim();
+    role.description = document.getElementById('managed-role-description').value;
+    role.agent = document.getElementById('managed-role-agent').value;
+    role.model = document.getElementById('managed-role-model').value;
+    role.permission = document.getElementById('managed-role-permission').value;
+    role.enabled = document.getElementById('managed-role-enabled').checked;
+    role.capabilities = [...roleForm.querySelectorAll('.capability-option input:checked')].map((input) => input.value);
+    role.rules = document.getElementById('managed-role-rules').value;
+    roleDirty = true;
+  }
+
+  function selectManagedRole(key, preserveCurrent = true) {
+    if (preserveCurrent && currentManagedRoleKey) readManagedRoleForm();
+    currentManagedRoleKey = key;
+    const role = managedRole();
+    document.getElementById('managed-role-name').value = role.name;
+    document.getElementById('managed-role-key').value = role.key;
+    document.getElementById('managed-role-description').value = role.description;
+    document.getElementById('managed-role-agent').value = role.agent;
+    document.getElementById('managed-role-model').value = role.model;
+    document.getElementById('managed-role-permission').value = role.permission;
+    document.getElementById('managed-role-enabled').checked = role.enabled;
+    document.getElementById('managed-role-enabled').disabled = role.archived;
+    roleForm.querySelectorAll('.capability-option input').forEach((input) => { input.checked = role.capabilities.includes(input.value); });
+    document.getElementById('managed-role-rules').value = role.rules;
+    document.getElementById('managed-role-heading').textContent = role.name || '未命名角色';
+    document.getElementById('managed-role-state').textContent = role.archived ? '已归档 · 仅保留历史引用' : `${role.key} · 修改进入团队草稿`;
+    document.getElementById('managed-role-source').textContent = role.source;
+    document.getElementById('managed-role-usage').innerHTML = role.usedBy.length ? role.usedBy.map((name) => `<span class="chip">${name}</span>`).join('') : '<span class="chip">暂无流程引用</span>';
+    document.getElementById('archive-role').disabled = role.archived;
+    renderManagedRoleList();
+  }
+
+  function openRoleManager() {
+    roleDraft = JSON.parse(JSON.stringify(managedRoles));
+    roleDirty = false;
+    currentManagedRoleKey = null;
+    document.getElementById('role-draft-note').textContent = '静态演示：修改只保留在当前弹窗，不写入真实文件。';
+    selectManagedRole(roleDraft[0].key, false);
+    roleDialog.showModal();
+  }
+
+  function closeRoleManager() {
+    roleDialog.close();
+    if (roleDirty) showToast('角色维护弹窗已关闭，未发布草稿已丢弃。');
+  }
+
+  document.getElementById('open-role-manager').addEventListener('click', openRoleManager);
+  document.getElementById('close-role-dialog').addEventListener('click', closeRoleManager);
+  document.getElementById('cancel-role-manager').addEventListener('click', closeRoleManager);
+  roleForm.addEventListener('submit', (event) => event.preventDefault());
+  managedRoleList.addEventListener('click', (event) => {
+    const button = event.target.closest('[data-managed-role]');
+    if (button) selectManagedRole(button.dataset.managedRole);
+  });
+  roleForm.addEventListener('input', () => {
+    readManagedRoleForm();
+    document.getElementById('managed-role-heading').textContent = managedRole().name || '未命名角色';
+    renderManagedRoleList();
+  });
+
+  document.getElementById('add-role').addEventListener('click', () => {
+    readManagedRoleForm();
+    const key = `custom_role_${roleDraft.filter((role) => role.key.startsWith('custom_role_')).length + 1}`;
+    roleDraft.push({ key, name: '新角色', agent: 'kimi', model: '项目默认模型', permission: 'read-only', enabled: false, archived: false, capabilities: ['artifact_write'], description: '说明这个角色负责什么、不负责什么。', rules: '1. 定义角色职责\n2. 定义输入与输出\n3. 定义完成标准', usedBy: [], source: `.taskpin/agents/${key}/ROLE.md` });
+    selectManagedRole(key, false);
+  });
+
+  document.getElementById('copy-role').addEventListener('click', () => {
+    readManagedRoleForm();
+    const source = managedRole();
+    let key = `${source.key}_copy`;
+    let suffix = 2;
+    while (roleDraft.some((role) => role.key === key)) key = `${source.key}_copy_${suffix++}`;
+    roleDraft.push({ ...JSON.parse(JSON.stringify(source)), key, name: `${source.name} 副本`, enabled: false, archived: false, usedBy: [], source: `.taskpin/agents/${key}/ROLE.md` });
+    selectManagedRole(key, false);
+  });
+
+  document.getElementById('archive-role').addEventListener('click', () => {
+    readManagedRoleForm();
+    const role = managedRole();
+    if (!confirm(`归档「${role.name}」？新任务将不能选择它，历史执行记录仍保留。`)) return;
+    role.archived = true;
+    role.enabled = false;
+    selectManagedRole(role.key, false);
+  });
+
+  document.getElementById('save-role-draft').addEventListener('click', () => {
+    readManagedRoleForm();
+    roleDirty = false;
+    document.getElementById('role-draft-note').textContent = '草稿已模拟保存；发布前不会改变团队 v6，也不会影响运行中的任务。';
+  });
+
+  document.getElementById('publish-role-team').addEventListener('click', () => {
+    readManagedRoleForm();
+    const invalid = roleDraft.find((role) => !role.archived && (!role.name || !role.rules.trim()));
+    if (invalid) {
+      selectManagedRole(invalid.key, false);
+      document.getElementById('role-draft-note').textContent = '发布前请补齐角色名称和 ROLE.md 规则。';
+      return;
+    }
+    roleDialog.close();
+    showToast('已模拟发布团队 v7；新任务使用新版本，运行中的任务继续使用原快照。');
   });
 
   renderFlowList();
