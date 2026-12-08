@@ -181,8 +181,8 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
   box-shadow: none;
 }
 #topbar .btn.ghost:hover { background: rgba(255, 255, 255, 0.16); transform: none; }
-#topbar #quota-btn { margin-left: auto; }
-#topbar #quota-btn ~ .btn.ghost { margin-left: 0; }
+#topbar #quota-pill-wrap { margin-left: auto; }
+#topbar #quota-pill-wrap ~ .btn.ghost { margin-left: 0; }
 
 .toggle-canceled { display: flex; align-items: center; gap: 8px; min-height: 34px; }
 
@@ -1253,38 +1253,70 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
   overflow-wrap: break-word;
 }
 
-/* ---------- 额度条 ---------- */
-#quota-bar {
+/* ---------- 额度胶囊（顶栏常驻） ---------- */
+#quota-pill-wrap { position: relative; }
+#quota-pill {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid rgba(247, 237, 216, 0.3);
+  background: rgba(255, 255, 255, 0.06);
+  border-radius: 16px;
+  color: var(--cream);
+  white-space: nowrap;
+  font-family: var(--mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  box-shadow: none;
+}
+#quota-pill:hover, #quota-pill[aria-expanded="true"] { background: rgba(255, 255, 255, 0.16); }
+#quota-pill .qp-sep { opacity: 0.45; }
+#quota-pill .qp-label { opacity: 0.7; font-size: 10.5px; margin-right: 1px; }
+#quota-pill .qp-warn { color: #ffd27a; }
+#quota-pill .qp-bad { color: #ff9a8a; font-weight: 700; }
+#quota-pop {
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 300px;
   background: var(--paper);
   background-image: repeating-linear-gradient(0deg, transparent 0 27px, var(--paper-line) 27px 28px);
-  border-bottom: 1px dashed var(--paper-edge);
-  box-shadow: 0 4px 10px rgba(60, 40, 20, 0.25);
-  padding: 10px calc(16px + env(safe-area-inset-right)) 14px calc(16px + env(safe-area-inset-left));
-  position: sticky;
-  top: 52px;
-  z-index: 15;
   color: var(--ink);
+  border: 1px solid var(--paper-edge);
+  border-radius: 6px;
+  box-shadow: 0 10px 28px rgba(60, 40, 20, 0.35);
+  padding: 10px 12px 8px;
+  z-index: 30;
 }
-.quota-head { display: flex; align-items: center; gap: 10px; }
-.quota-title { font-family: var(--hand); font-size: 16px; }
-.quota-time { font-family: var(--mono); font-size: 11px; color: var(--ink3); font-variant-numeric: tabular-nums; }
-.quota-head .btn { margin-left: auto; min-height: 28px; padding: 2px 8px; box-shadow: none; }
-.quota-head .btn + .btn { margin-left: 0; }
-#quota-cards { display: flex; gap: 12px; flex-wrap: wrap; margin-top: 8px; }
-.quota-card {
-  flex: 1;
-  min-width: 220px;
-  background: rgba(255, 255, 255, 0.5);
-  border: 1px solid rgba(122, 84, 50, 0.25);
-  border-radius: 2px;
-  padding: 10px 12px;
+#quota-pop::before {
+  content: '';
+  position: absolute;
+  top: -6px;
+  right: 22px;
+  width: 10px;
+  height: 10px;
+  background: var(--paper);
+  border-left: 1px solid var(--paper-edge);
+  border-top: 1px solid var(--paper-edge);
+  transform: rotate(45deg);
 }
-.quota-name { font-size: 12px; color: var(--ink3); font-weight: 600; }
-.quota-main { font-family: var(--mono); font-size: 18px; margin-top: 2px; font-variant-numeric: tabular-nums; }
-.quota-main .quota-dim { color: var(--ink3); font-size: 12px; }
-.quota-sub { font-size: 11.5px; color: var(--ink2); }
-.quota-err { color: var(--pin-dark); font-size: 12px; }
-.quota-hint { color: var(--ink3); font-size: 11px; }
+.qp-card { padding: 8px 2px; }
+.qp-card + .qp-card { border-top: 1px dashed var(--paper-edge); }
+.qp-name { font-size: 12px; color: var(--ink3); font-weight: 600; }
+.qp-main { font-family: var(--mono); font-size: 18px; margin-top: 2px; font-variant-numeric: tabular-nums; }
+.qp-sub { font-size: 11.5px; color: var(--ink2); }
+.qp-err { color: var(--pin-dark); font-size: 12px; }
+.qp-hint { color: var(--ink3); font-size: 11px; padding: 8px 2px; }
+.qp-foot { display: flex; align-items: center; gap: 8px; padding: 6px 2px 2px; border-top: 1px dashed var(--paper-edge); }
+.qp-time { font-family: var(--mono); font-size: 11px; color: var(--ink3); font-variant-numeric: tabular-nums; }
+#quota-refresh {
+  margin-left: auto;
+  min-height: 26px;
+  padding: 1px 8px;
+  font-size: 12px;
+}
 .usage-row { margin-top: 6px; }
 .usage-label { display: flex; justify-content: space-between; font-size: 11px; color: var(--ink2); }
 .usage-label b { font-family: var(--mono); font-variant-numeric: tabular-nums; }
@@ -1421,11 +1453,15 @@ button:focus-visible, select:focus-visible, textarea:focus-visible, input:focus-
     box-shadow: 0 -4px 10px rgba(60, 40, 20, 0.15);
   }
   #drawer .status-actions .btn, #drawer .row .btn, #comment-form .btn { min-height: 40px; }
-  #topbar { gap: 6px; }
-  .brand { font-size: 13px; gap: 6px; }
-  #project-select-btn { max-width: 104px; }
-  #quota-bar { top: 52px; }
-  .quota-card { min-width: 160px; }
+  #topbar { gap: 4px; padding: 0 8px; }
+  #topbar .btn.ghost { min-width: 28px; padding: 0 6px; }
+  .brand { font-size: 0; gap: 0; } /* 窄屏只留图标，给余额胶囊腾位 */
+  #project-select-btn { max-width: 64px; }
+  #quota-pill { padding: 0 6px; gap: 3px; font-size: 10.5px; }
+  #quota-pill .qp-label, #quota-pill .qp-yen { display: none; } /* 移动端压缩为 💰 44.59 · 46% · 33% */
+  #quota-pill-wrap { position: static; } /* 浮层锚到 #topbar */
+  #quota-pop { left: 10px; right: 10px; top: calc(100% + 8px); width: auto; }
+  #quota-pop::before { right: 34px; }
 }
 
 /* ---------- 动效降级 ---------- */

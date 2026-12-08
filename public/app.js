@@ -1874,9 +1874,22 @@ function closeShare() {
   shareTimer = null;
 }
 
-// ---------- 额度区（DeepSeek / Kimi / Codex） ----------
-function quotaCard(name, inner) {
-  return `<div class="quota-card"><div class="quota-name">${name}</div>${inner}</div>`;
+// ---------- 额度胶囊（DeepSeek / Kimi，顶栏常驻；Codex 不再展示） ----------
+const QUOTA_POLL_MS = 30 * 60 * 1000;
+
+function qpCard(name, inner) {
+  return `<div class="qp-card"><div class="qp-name">${name}</div>${inner}</div>`;
+}
+
+// 用量百分比分级：≥80% 琥珀警示、≥95% 红色告急
+function quotaPctClass(pct) {
+  return pct >= 95 ? 'bad' : pct >= 80 ? 'warn' : '';
+}
+
+function quotaPillSeg(pct) {
+  if (pct == null) return '<span class="qp-bad">--</span>';
+  const cls = quotaPctClass(pct);
+  return `<span${cls ? ` class="qp-${cls}"` : ''}>${Math.round(pct)}%</span>`;
 }
 
 // Kimi 额度：复刻官方「用量进度」布局（Code 用量百分比进度条 + 重置时间）
@@ -1885,51 +1898,58 @@ function usageRow(label, used, limit, resetISO) {
   // 接口给的是 UTC，按本机时区渲染（否则比北京时间少 8 小时）
   const at = fmtDateTime(resetISO);
   const reset = at ? `${at} 后重置` : '';
+  const cls = quotaPctClass(pct);
   return `
     <div class="usage-row">
       <div class="usage-label"><span>${label} <b>${pct.toFixed(2)}%</b></span><span class="usage-reset">${esc(reset)}</span></div>
-      <div class="usage-bar"><i style="width:${Math.min(100, pct).toFixed(2)}%"></i></div>
+      <div class="usage-bar"><i${cls ? ` class="${cls}"` : ''} style="width:${Math.min(100, pct).toFixed(2)}%"></i></div>
     </div>`;
 }
 
 function renderQuota(data) {
-  const cards = [];
   const d = data.deepseek || {};
-  cards.push(d.ok
-    ? quotaCard('DeepSeek · Reasonix', `<div class="quota-main">¥ ${esc(d.balance)}</div><div class="quota-sub">钱包余额</div>`)
-    : quotaCard('DeepSeek · Reasonix', `<div class="quota-err">${esc(d.error || '不可用')}</div>`));
   const k = data.kimi || {};
+  // 胶囊：💰 ¥余额 · 5H xx% · 7D yy%（移动端 CSS 压缩为 💰 44.59 · 46% · 33%）
+  const parts = ['<span>💰</span>'];
+  parts.push(d.ok ? `<span><span class="qp-yen">¥</span>${esc(d.balance)}</span>` : '<span class="qp-bad">--</span>');
+  const wPct = k.ok && k.window && k.window.limit > 0 ? (k.window.used / k.window.limit) * 100 : null;
+  const dPct = k.ok && k.weekly && k.weekly.limit > 0 ? (k.weekly.used / k.weekly.limit) * 100 : null;
+  parts.push('<span class="qp-sep">·</span>', '<span class="qp-label">5H</span>' + quotaPillSeg(wPct));
+  parts.push('<span class="qp-sep">·</span>', '<span class="qp-label">7D</span>' + quotaPillSeg(dPct));
+  $('#quota-pill').innerHTML = parts.join('');
+  // 浮层明细
+  const cards = [];
+  cards.push(d.ok
+    ? qpCard('DeepSeek · Reasonix', `<div class="qp-main">¥ ${esc(d.balance)}</div><div class="qp-sub">钱包余额</div>`)
+    : qpCard('DeepSeek · Reasonix', `<div class="qp-err">${esc(d.error || '不可用')}</div>`));
   if (k.ok) {
-    const parts = [];
-    if (k.window) parts.push(usageRow(`${k.window.minutes / 60} 小时用量`, k.window.used, k.window.limit, k.window.reset_time));
-    if (k.weekly) parts.push(usageRow('7 天用量', k.weekly.used, k.weekly.limit, k.weekly.reset_time));
-    if (k.extra_balance != null) parts.push(`<div class="quota-sub">Extra Usage：¥ ${esc(k.extra_balance)}</div>`);
-    cards.push(quotaCard(`Kimi${k.plan ? ` · ${esc(k.plan.replace('LEVEL_', ''))}` : ''}`, parts.join('') || '<div class="quota-sub">无数据</div>'));
+    const rows = [];
+    if (k.window) rows.push(usageRow(`${k.window.minutes / 60} 小时用量`, k.window.used, k.window.limit, k.window.reset_time));
+    if (k.weekly) rows.push(usageRow('7 天用量', k.weekly.used, k.weekly.limit, k.weekly.reset_time));
+    if (k.extra_balance != null) rows.push(`<div class="qp-sub">Extra Usage：¥ ${esc(k.extra_balance)}</div>`);
+    cards.push(qpCard(`Kimi${k.plan ? ` · ${esc(k.plan.replace('LEVEL_', ''))}` : ''}`, rows.join('') || '<div class="qp-sub">无数据</div>'));
   } else {
-    cards.push(quotaCard('Kimi', `<div class="quota-err">${esc(k.error || '不可用')}</div>`));
+    cards.push(qpCard('Kimi', `<div class="qp-err">${esc(k.error || '不可用')}</div>`));
   }
-  const c = data.codex || {};
-  cards.push(c.ok
-    ? quotaCard('Codex', `<div class="quota-main">${esc(c.balance)}</div><div class="quota-sub">${esc(c.currency || '')}${c.provider ? ` · ${esc(c.provider)}` : ''}</div>`)
-    : quotaCard('Codex', `<div class="quota-err">${esc(c.error || '不可用')}</div>`));
-  $('#quota-cards').innerHTML = cards.join('');
   const updated = fmtClock(data.fetched_at);
-  $('#quota-time').textContent = updated ? `${updated} 更新` : '';
+  $('#quota-pop').innerHTML = cards.join('') +
+    `<div class="qp-foot"><span class="qp-time">${updated ? `${updated} 更新 · ` : ''}每 30 分钟自动刷新</span>` +
+    '<button class="btn" id="quota-refresh" type="button" title="强制刷新额度">↻ 刷新</button></div>';
+  $('#quota-refresh').onclick = (e) => withLoading(e.currentTarget, () => loadQuota(true));
 }
 
 async function loadQuota(refresh = false) {
-  $('#quota-cards').innerHTML = '<div class="quota-hint">查询中…</div>';
   try {
     renderQuota(await api(`/api/quota${refresh ? '?refresh=1' : ''}`));
   } catch (err) {
-    $('#quota-cards').innerHTML = `<div class="quota-hint">${esc(err.message)}</div>`;
+    // 胶囊保留上一次成功数据，错误只在浮层里提示
+    $('#quota-pop').innerHTML = `<div class="qp-hint">${esc(err.message)}</div>`;
   }
 }
 
-function setQuotaBar(open) {
-  $('#quota-bar').classList.toggle('hidden', !open);
-  localStorage.setItem('taskboard_quota', open ? '1' : '0');
-  if (open) loadQuota(); // 每次展开都刷新一次（服务端有 60s 缓存兜底）
+function setQuotaPop(open) {
+  $('#quota-pop').classList.toggle('hidden', !open);
+  $('#quota-pill').setAttribute('aria-expanded', String(open));
 }
 
 // ---------- 新建任务弹窗 ----------
@@ -2095,11 +2115,24 @@ function init() {
   $('#batch-exit').onclick = () => toggleSelectMode(false);
   $('#batch-merge').onclick = (e) => submitMerge(e.currentTarget);
   $('#settings-close').onclick = closeSettings;
-  // 额度区：💰 切换显示，展开状态持久化
-  $('#quota-btn').onclick = () => setQuotaBar($('#quota-bar').classList.contains('hidden'));
-  $('#quota-close').onclick = () => setQuotaBar(false);
-  $('#quota-refresh').onclick = (e) => withLoading(e.currentTarget, () => loadQuota(true));
-  if (localStorage.getItem('taskboard_quota') === '1') setQuotaBar(true);
+  // 额度胶囊：顶栏常驻，hover/点按展开明细浮层，启动自动拉取 + 每 30 分钟静默刷新
+  const quotaWrap = $('#quota-pill-wrap');
+  $('#quota-pill').onclick = (e) => {
+    e.stopPropagation();
+    setQuotaPop($('#quota-pop').classList.contains('hidden'));
+  };
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#quota-pill-wrap')) setQuotaPop(false);
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') setQuotaPop(false);
+  });
+  if (matchMedia('(hover: hover)').matches) {
+    quotaWrap.addEventListener('mouseenter', () => setQuotaPop(true));
+    quotaWrap.addEventListener('mouseleave', () => setQuotaPop(false));
+  }
+  loadQuota();
+  setInterval(() => loadQuota(), QUOTA_POLL_MS);
   // 切回页面时对齐一次数据（移动端浏览器挂起 SSE 期间的变更兜底）
   document.addEventListener('visibilitychange', () => {
     if (!document.hidden) loadTasks().catch(() => { /* 忽略瞬时错误 */ });

@@ -18,20 +18,13 @@
       <div id="project-select-panel" class="hidden"></div>
     </div>
     <button id="select-btn" class="btn ghost" title="多选任务：勾选 2~5 个后可合并融合">☑</button>
-    <button id="quota-btn" class="btn ghost" title="额度（DeepSeek / Kimi / Codex）">💰</button>
+    <div id="quota-pill-wrap">
+      <button id="quota-pill" type="button" aria-haspopup="true" aria-expanded="false" title="额度（DeepSeek / Kimi），点按查看明细">💰 …</button>
+      <div id="quota-pop" class="hidden" role="dialog" aria-label="额度明细"></div>
+    </div>
     <button id="share-btn" class="btn ghost hidden" title="公网分享">🌐</button>
     <button id="settings-btn" class="btn ghost" title="设置">⚙</button>
   </header>
-
-  <section id="quota-bar" class="hidden" aria-label="额度">
-    <div class="quota-head">
-      <span class="quota-title">额度</span>
-      <span class="quota-time" id="quota-time"></span>
-      <button class="btn ghost" id="quota-refresh" title="刷新">↻</button>
-      <button class="btn ghost" id="quota-close" title="隐藏">×</button>
-    </div>
-    <div id="quota-cards"></div>
-  </section>
 
   <main id="board" aria-label="任务看板"></main>
 
