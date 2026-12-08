@@ -1,0 +1,354 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>余额上工具栏 · Demo · Taskpin</title>
+<style>
+  /* ===== 主题变量：与正式 style.css 同源（软木板/便利贴） ===== */
+  :root {
+    --cork: #c89866; --cork-dark: #a87a4e; --wood: #7d5c3a; --wood2: #6b4c2e; --cream: #f7edd8;
+    --pin: #d93a2b; --pin-dark: #b02a1e;
+    --ink: #4a3f30; --ink2: #7a6a52; --ink3: #9a8a70;
+    --paper: #fbf3df; --paper-line: rgba(122,84,50,.07); --paper-edge: rgba(122,84,50,.4);
+    --c-done: #35704a; --amber: #e8a33d;
+    --hand: "Marker Felt", "Chalkboard SE", "Comic Sans MS", cursive;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+    background-color: var(--cork);
+    background-image:
+      radial-gradient(circle at 25% 15%, rgba(255,236,200,.14), transparent 55%),
+      radial-gradient(circle at 80% 90%, rgba(120,80,45,.12), transparent 55%),
+      radial-gradient(rgba(122,84,50,.16) 1.2px, transparent 1.5px),
+      radial-gradient(rgba(255,240,214,.12) 1px, transparent 1.3px),
+      repeating-linear-gradient(0deg, rgba(120,80,45,.05) 0 2px, transparent 2px 9px),
+      repeating-linear-gradient(90deg, rgba(120,80,45,.045) 0 2px, transparent 2px 11px);
+    background-size: auto, auto, 26px 26px, 37px 37px, auto, auto;
+    color: var(--ink); font-size: 14px; line-height: 1.55;
+    min-height: 100vh; padding-bottom: 60px;
+  }
+  button { font: inherit; cursor: pointer; touch-action: manipulation; }
+  button:focus-visible { outline: 2px solid var(--pin-dark); outline-offset: 2px; }
+
+  .page-head { max-width: 1000px; margin: 0 auto; padding: 28px 20px 8px; }
+  .page-head h1 { font-family: var(--hand); font-size: 24px; color: var(--cream); text-shadow: 0 1px 2px rgba(60,40,20,.4); }
+  .page-head p { color: rgba(247,237,216,.85); font-size: 13px; margin-top: 4px; }
+  .frame-label { max-width: 1000px; margin: 26px auto 8px; padding: 0 20px;
+                 font-family: var(--hand); font-size: 16px; color: var(--cream); text-shadow: 0 1px 2px rgba(60,40,20,.4); }
+  .frame-label small { font-family: inherit; opacity: .75; font-size: 12px; }
+  .frame { max-width: 1000px; margin: 0 auto; padding: 0 20px; }
+  .frame-inner { border: 2px solid var(--wood2); border-radius: 8px; overflow: visible;
+                 background: var(--paper); box-shadow: 0 8px 24px rgba(60,40,20,.35); position: relative; }
+  .frame-inner .board-hint { padding: 46px 20px; text-align: center; color: var(--ink3); font-size: 12.5px;
+                 background-image: repeating-linear-gradient(0deg, transparent 0 27px, var(--paper-line) 27px 28px); }
+  .frame-mobile { max-width: 415px; }
+
+  /* ===== 顶栏（复刻正式样式） ===== */
+  .topbar {
+    display: flex; align-items: center; gap: 10px; height: 52px; padding: 0 14px;
+    background: linear-gradient(var(--wood), var(--wood2));
+    border-bottom: 2px solid rgba(60,40,20,.35);
+    color: var(--cream); position: relative; z-index: 20;
+  }
+  .brand { font-weight: 650; font-size: 15px; display: flex; align-items: center; gap: 8px; white-space: nowrap; }
+  .brand-dot { width: 20px; height: 20px; border-radius: 50%;
+               background: conic-gradient(#fff3a0 0 25%, #c3e2ff 0 50%, #ffd1dc 0 75%, #cdf0c8 0);
+               box-shadow: 0 1px 2px rgba(0,0,0,.4); }
+  .pms { border: 1px solid rgba(247,237,216,.35); background: rgba(0,0,0,.15); border-radius: 4px;
+         padding: 5px 8px; color: var(--cream); max-width: 170px; overflow: hidden;
+         text-overflow: ellipsis; white-space: nowrap; font-size: 14px; }
+  .pms::after { content: ' ▾'; font-size: 11px; }
+  .tbtn { border: 1px solid rgba(247,237,216,.3); background: rgba(255,255,255,.06); color: var(--cream);
+          border-radius: 4px; min-width: 32px; height: 32px; padding: 0 8px; }
+  .tbtn:hover { background: rgba(255,255,255,.16); }
+
+  /* ===== 余额胶囊（本次新增） ===== */
+  .quota-pill-wrap { position: relative; margin-left: auto; }
+  .quota-pill {
+    display: flex; align-items: center; gap: 7px; height: 32px; padding: 0 10px;
+    border: 1px solid rgba(247,237,216,.3); background: rgba(255,255,255,.06);
+    border-radius: 16px; color: var(--cream); white-space: nowrap;
+    font-family: var(--mono); font-size: 12px; font-variant-numeric: tabular-nums;
+  }
+  .quota-pill:hover, .quota-pill[aria-expanded="true"] { background: rgba(255,255,255,.16); }
+  .quota-pill .qp-coin { font-size: 13px; }
+  .quota-pill .qp-sep { opacity: .45; }
+  .quota-pill .qp-label { opacity: .7; font-size: 10.5px; margin-right: 1px; }
+  .quota-pill .qp-warn { color: #ffd27a; }
+  .quota-pill .qp-bad { color: #ff9a8a; font-weight: 700; }
+
+  /* ===== 明细浮层 ===== */
+  .quota-pop {
+    position: absolute; top: calc(100% + 8px); right: 0; width: 300px;
+    background: var(--paper); color: var(--ink);
+    background-image: repeating-linear-gradient(0deg, transparent 0 27px, var(--paper-line) 27px 28px);
+    border: 1px solid var(--paper-edge); border-radius: 6px;
+    box-shadow: 0 10px 28px rgba(60,40,20,.35);
+    padding: 10px 12px 8px; z-index: 30;
+  }
+  .quota-pop::before { /* 小三角指向胶囊 */
+    content: ''; position: absolute; top: -6px; right: 22px; width: 10px; height: 10px;
+    background: var(--paper); border-left: 1px solid var(--paper-edge); border-top: 1px solid var(--paper-edge);
+    transform: rotate(45deg);
+  }
+  .qp-card { padding: 8px 2px; }
+  .qp-card + .qp-card { border-top: 1px dashed var(--paper-edge); }
+  .qp-name { font-size: 12px; color: var(--ink3); font-weight: 600; }
+  .qp-main { font-family: var(--mono); font-size: 18px; margin-top: 2px; font-variant-numeric: tabular-nums; }
+  .qp-sub { font-size: 11.5px; color: var(--ink2); }
+  .qp-err { color: var(--pin-dark); font-size: 12px; }
+  .usage-row { margin-top: 6px; }
+  .usage-label { display: flex; justify-content: space-between; font-size: 11px; color: var(--ink2); }
+  .usage-label b { font-family: var(--mono); font-variant-numeric: tabular-nums; }
+  .usage-reset { color: var(--ink3); }
+  .usage-bar { height: 6px; border-radius: 3px; background: rgba(122,84,50,.18); overflow: hidden; margin-top: 3px; }
+  .usage-bar i { display: block; height: 100%; background: var(--c-done); border-radius: 3px; }
+  .usage-bar i.warn { background: var(--amber); }
+  .usage-bar i.bad { background: var(--pin); }
+  .qp-foot { display: flex; align-items: center; gap: 8px; padding: 6px 2px 2px;
+             border-top: 1px dashed var(--paper-edge); }
+  .qp-time { font-family: var(--mono); font-size: 11px; color: var(--ink3); font-variant-numeric: tabular-nums; }
+  .qp-refresh { margin-left: auto; border: 1px solid rgba(74,63,48,.4); background: var(--paper);
+                border-radius: 2px; min-height: 26px; padding: 1px 8px; font-weight: 600; color: var(--ink);
+                box-shadow: 0 1px 2px rgba(60,40,20,.2); font-size: 12px; }
+  .qp-refresh:hover { transform: translateY(-1px); box-shadow: 0 3px 4px rgba(60,40,20,.28); }
+  .hidden { display: none !important; }
+
+  /* ===== 移动端 375px ===== */
+  .frame-mobile .topbar { gap: 6px; padding: 0 10px; }
+  .frame-mobile .pms { max-width: 88px; }
+  .frame-mobile .quota-pill { padding: 0 8px; gap: 5px; font-size: 11.5px; }
+  .frame-mobile .quota-pill-wrap { position: static; } /* 浮层锚到 .topbar（position:relative） */
+  .frame-mobile .quota-pop { position: absolute; left: 10px; right: 10px; top: calc(100% + 8px); width: auto; }
+  .frame-mobile .quota-pop::before { right: 34px; }
+
+  .notes { max-width: 1000px; margin: 30px auto 0; padding: 0 20px; }
+  .notes-card { background: var(--paper); border: 1px solid var(--paper-edge); border-radius: 6px;
+                box-shadow: 0 4px 12px rgba(60,40,20,.25); padding: 14px 18px; font-size: 13px; }
+  .notes-card h2 { font-family: var(--hand); font-size: 17px; margin-bottom: 6px; }
+  .notes-card li { margin: 4px 0 4px 18px; }
+  .notes-card code { font-family: var(--mono); font-size: 12px; background: rgba(122,84,50,.12); padding: 0 4px; border-radius: 3px; }
+</style>
+</head>
+<body>
+
+<div class="page-head">
+  <h1>余额上工具栏 · 常驻胶囊（任务 #339）</h1>
+  <p>DeepSeek / Kimi 余额收进顶栏一枚胶囊，不占版面、随时可见；hover / 点按展开明细浮层（含重置时间与刷新）。Codex 卡片移除。胶囊可点击交互，Esc 或点外部收起。</p>
+</div>
+
+<!-- ============ 桌面端 · 收起态 ============ -->
+<div class="frame-label">桌面端 · 收起态 <small>— 默认常驻，只占顶栏一枚胶囊的位置</small></div>
+<div class="frame">
+  <div class="frame-inner">
+    <div class="topbar">
+      <div class="brand"><span class="brand-dot"></span> Taskpin</div>
+      <button class="pms" type="button">全部项目</button>
+      <button class="tbtn" type="button" title="多选">☑</button>
+      <div class="quota-pill-wrap">
+        <button class="quota-pill" type="button" aria-haspopup="true" aria-expanded="false">
+          <span class="qp-coin">💰</span><span>¥44.59</span><span class="qp-sep">·</span><span class="qp-label">5H</span><span>46%</span><span class="qp-sep">·</span><span class="qp-label">7D</span><span>33%</span>
+        </button>
+        <div class="quota-pop hidden" role="dialog" aria-label="额度明细"></div>
+      </div>
+      <button class="tbtn" type="button" title="公网分享">🌐</button>
+      <button class="tbtn" type="button" title="设置">⚙</button>
+    </div>
+    <div class="board-hint">（看板区域：胶囊收起时版面与现在完全一致，不再有大额度面板）</div>
+  </div>
+</div>
+
+<!-- ============ 桌面端 · 展开态 ============ -->
+<div class="frame-label">桌面端 · 展开明细 <small>— hover / 点按胶囊，浮层显示余额、两条用量条、重置时间、刷新与更新时间</small></div>
+<div class="frame">
+  <div class="frame-inner">
+    <div class="topbar">
+      <div class="brand"><span class="brand-dot"></span> Taskpin</div>
+      <button class="pms" type="button">全部项目</button>
+      <button class="tbtn" type="button" title="多选">☑</button>
+      <div class="quota-pill-wrap">
+        <button class="quota-pill" type="button" aria-haspopup="true" aria-expanded="true">
+          <span class="qp-coin">💰</span><span>¥44.59</span><span class="qp-sep">·</span><span class="qp-label">5H</span><span>46%</span><span class="qp-sep">·</span><span class="qp-label">7D</span><span>33%</span>
+        </button>
+        <div class="quota-pop" role="dialog" aria-label="额度明细">
+          <div class="qp-card">
+            <div class="qp-name">DeepSeek · Reasonix</div>
+            <div class="qp-main">¥ 44.59</div>
+            <div class="qp-sub">钱包余额</div>
+          </div>
+          <div class="qp-card">
+            <div class="qp-name">Kimi · ALLEGRA</div>
+            <div class="usage-row">
+              <div class="usage-label"><span>5 小时用量 <b>46.00%</b></span><span class="usage-reset">12-08 10:15 后重置</span></div>
+              <div class="usage-bar"><i style="width:46%"></i></div>
+            </div>
+            <div class="usage-row">
+              <div class="usage-label"><span>7 天用量 <b>33.00%</b></span><span class="usage-reset">12-10 08:15 后重置</span></div>
+              <div class="usage-bar"><i style="width:33%"></i></div>
+            </div>
+          </div>
+          <div class="qp-foot">
+            <span class="qp-time">10:14:57 更新 · 每 30 分钟自动刷新</span>
+            <button class="qp-refresh" type="button">↻ 刷新</button>
+          </div>
+        </div>
+      </div>
+      <button class="tbtn" type="button" title="公网分享">🌐</button>
+      <button class="tbtn" type="button" title="设置">⚙</button>
+    </div>
+    <div class="board-hint">（浮层宽 300px，右对齐锚在胶囊下方，带小三角指向）</div>
+  </div>
+</div>
+
+<!-- ============ 高用量警示态 ============ -->
+<div class="frame-label">警示态 <small>— 任一用量 ≥80% 胶囊数字变琥珀、≥95% 变红，不展开也能察觉紧张</small></div>
+<div class="frame">
+  <div class="frame-inner">
+    <div class="topbar">
+      <div class="brand"><span class="brand-dot"></span> Taskpin</div>
+      <button class="pms" type="button">全部项目</button>
+      <button class="tbtn" type="button" title="多选">☑</button>
+      <div class="quota-pill-wrap">
+        <button class="quota-pill" type="button" aria-haspopup="true" aria-expanded="true">
+          <span class="qp-coin">💰</span><span>¥44.59</span><span class="qp-sep">·</span><span class="qp-label">5H</span><span class="qp-warn">86%</span><span class="qp-sep">·</span><span class="qp-label">7D</span><span class="qp-bad">97%</span>
+        </button>
+        <div class="quota-pop" role="dialog" aria-label="额度明细">
+          <div class="qp-card">
+            <div class="qp-name">DeepSeek · Reasonix</div>
+            <div class="qp-main">¥ 44.59</div>
+            <div class="qp-sub">钱包余额</div>
+          </div>
+          <div class="qp-card">
+            <div class="qp-name">Kimi · ALLEGRA</div>
+            <div class="usage-row">
+              <div class="usage-label"><span>5 小时用量 <b>86.00%</b></span><span class="usage-reset">12-08 15:15 后重置</span></div>
+              <div class="usage-bar"><i class="warn" style="width:86%"></i></div>
+            </div>
+            <div class="usage-row">
+              <div class="usage-label"><span>7 天用量 <b>97.00%</b></span><span class="usage-reset">12-10 08:15 后重置</span></div>
+              <div class="usage-bar"><i class="bad" style="width:97%"></i></div>
+            </div>
+          </div>
+          <div class="qp-foot">
+            <span class="qp-time">10:14:57 更新 · 每 30 分钟自动刷新</span>
+            <button class="qp-refresh" type="button">↻ 刷新</button>
+          </div>
+        </div>
+      </div>
+      <button class="tbtn" type="button" title="公网分享">🌐</button>
+      <button class="tbtn" type="button" title="设置">⚙</button>
+    </div>
+    <div class="board-hint">（用量条同步换色：绿 → 琥珀 → 红）</div>
+  </div>
+</div>
+
+<!-- ============ 查询失败态 ============ -->
+<div class="frame-label">失败态 <small>— 某家查询失败：胶囊对应位显示「--」，浮层内红字报错，不拖垮其它家</small></div>
+<div class="frame">
+  <div class="frame-inner">
+    <div class="topbar">
+      <div class="brand"><span class="brand-dot"></span> Taskpin</div>
+      <button class="pms" type="button">全部项目</button>
+      <button class="tbtn" type="button" title="多选">☑</button>
+      <div class="quota-pill-wrap">
+        <button class="quota-pill" type="button" aria-haspopup="true" aria-expanded="true">
+          <span class="qp-coin">💰</span><span>¥44.59</span><span class="qp-sep">·</span><span class="qp-label">5H</span><span class="qp-bad">--</span><span class="qp-sep">·</span><span class="qp-label">7D</span><span class="qp-bad">--</span>
+        </button>
+        <div class="quota-pop" role="dialog" aria-label="额度明细">
+          <div class="qp-card">
+            <div class="qp-name">DeepSeek · Reasonix</div>
+            <div class="qp-main">¥ 44.59</div>
+            <div class="qp-sub">钱包余额</div>
+          </div>
+          <div class="qp-card">
+            <div class="qp-name">Kimi</div>
+            <div class="qp-err">Token 已过期，请重跑 kimi 登录</div>
+          </div>
+          <div class="qp-foot">
+            <span class="qp-time">10:14:57 更新 · 每 30 分钟自动刷新</span>
+            <button class="qp-refresh" type="button">↻ 刷新</button>
+          </div>
+        </div>
+      </div>
+      <button class="tbtn" type="button" title="公网分享">🌐</button>
+      <button class="tbtn" type="button" title="设置">⚙</button>
+    </div>
+    <div class="board-hint">（首次加载中胶囊显示「💰 …」占位）</div>
+  </div>
+</div>
+
+<!-- ============ 移动端 375px ============ -->
+<div class="frame-label">移动端 375px <small>— 胶囊压缩为「¥44.59 · 46% · 33%」，tap 展开全宽浮层，全程 tap 不依赖 hover</small></div>
+<div class="frame frame-mobile">
+  <div class="frame-inner">
+    <div class="topbar">
+      <div class="brand"><span class="brand-dot"></span></div>
+      <button class="pms" type="button">全部项目</button>
+      <button class="tbtn" type="button" title="多选">☑</button>
+      <div class="quota-pill-wrap">
+        <button class="quota-pill" type="button" aria-haspopup="true" aria-expanded="true">
+          <span class="qp-coin">💰</span><span>44.59</span><span class="qp-sep">·</span><span>46%</span><span class="qp-sep">·</span><span>33%</span>
+        </button>
+        <div class="quota-pop" role="dialog" aria-label="额度明细">
+          <div class="qp-card">
+            <div class="qp-name">DeepSeek · Reasonix</div>
+            <div class="qp-main">¥ 44.59</div>
+            <div class="qp-sub">钱包余额</div>
+          </div>
+          <div class="qp-card">
+            <div class="qp-name">Kimi · ALLEGRA</div>
+            <div class="usage-row">
+              <div class="usage-label"><span>5 小时用量 <b>46.00%</b></span><span class="usage-reset">12-08 10:15 后重置</span></div>
+              <div class="usage-bar"><i style="width:46%"></i></div>
+            </div>
+            <div class="usage-row">
+              <div class="usage-label"><span>7 天用量 <b>33.00%</b></span><span class="usage-reset">12-10 08:15 后重置</span></div>
+              <div class="usage-bar"><i style="width:33%"></i></div>
+            </div>
+          </div>
+          <div class="qp-foot">
+            <span class="qp-time">10:14:57 更新</span>
+            <button class="qp-refresh" type="button">↻ 刷新</button>
+          </div>
+        </div>
+      </div>
+      <button class="tbtn" type="button" title="设置">⚙</button>
+    </div>
+    <div class="board-hint" style="padding-bottom:260px">（浮层近似全宽，浮在顶栏下方）</div>
+  </div>
+</div>
+
+<!-- ============ 交互说明 ============ -->
+<div class="notes">
+  <div class="notes-card">
+    <h2>交互与实现说明</h2>
+    <ul>
+      <li><b>胶囊内容</b>：<code>💰 ¥余额 · 5H xx% · 7D yy%</code>（DeepSeek 钱包余额 + Kimi 5 小时 / 7 天用量百分比）；移动端压缩为 <code>💰 44.59 · 46% · 33%</code>（品牌图标同步只留圆点）。</li>
+      <li><b>展开明细</b>：桌面 hover 或点按、移动端 tap 胶囊展开浮层；浮层含 DeepSeek 余额、Kimi 两条用量条与各自重置时间、底部「更新时间 + ↻ 刷新」。Esc / 点外部收起，按钮带 <code>aria-haspopup</code>/<code>aria-expanded</code>，键盘可达。</li>
+      <li><b>警示色</b>：用量 ≥80% 数字与用量条变琥珀、≥95% 变红；查询失败对应位显示 <code>--</code>，浮层内红字报错，互不影响。</li>
+      <li><b>数据</b>：沿用 <code>GET /api/quota</code>（60s 缓存），启动自动拉取 + 每 30 分钟静默刷新；浮层里的 ↻ 按钮强制刷新（<code>?refresh=1</code>）。原可折叠 <code>#quota-bar</code> 大面板移除，<code>localStorage.taskboard_quota</code> 开关废弃；Codex 卡片不再渲染（后端接口字段保留不动）。</li>
+    </ul>
+  </div>
+</div>
+
+<script>
+  // 可交互样例：第一帧「收起态」的胶囊可点击展开浮层（内容借自展开态样例），Esc/点外部收起
+  const pops = document.querySelectorAll('.quota-pop');
+  const popHTML = pops[1].innerHTML;
+  const pop = pops[0];
+  pop.innerHTML = popHTML;
+  const pill = pop.closest('.quota-pill-wrap').querySelector('.quota-pill');
+  function close() { pop.classList.add('hidden'); pill.setAttribute('aria-expanded', 'false'); }
+  pill.addEventListener('click', (e) => {
+    e.stopPropagation();
+    const nowHidden = pop.classList.toggle('hidden');
+    pill.setAttribute('aria-expanded', String(!nowHidden));
+  });
+  document.addEventListener('click', (e) => { if (!pop.closest('.quota-pill-wrap').contains(e.target)) close(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(); });
+</script>
+</body>
+</html>
