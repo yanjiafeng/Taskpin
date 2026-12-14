@@ -1,7 +1,7 @@
 // 数据层：schema、状态机、乐观并发控制。server 与 CLI 共用。
 import { DatabaseSync } from 'node:sqlite';
-import { appendFileSync, existsSync, mkdirSync, renameSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
 
 export const STATUSES = ['backlog', 'todo', 'in_progress', 'in_review', 'done', 'blocked', 'canceled'];
@@ -54,6 +54,7 @@ export function openDb(dbPath = defaultDbPath()) {
       priority TEXT NOT NULL DEFAULT 'normal',
       version INTEGER NOT NULL DEFAULT 1,
       thread_id TEXT,
+      deleted_at TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -62,6 +63,7 @@ export function openDb(dbPath = defaultDbPath()) {
       task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
       author TEXT NOT NULL DEFAULT 'user',
       body TEXT NOT NULL,
+      document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL,
       created_at TEXT NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id, status);
@@ -83,6 +85,26 @@ export function openDb(dbPath = defaultDbPath()) {
       task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
       seen_at TEXT NOT NULL
     );
+    CREATE TABLE IF NOT EXISTS documents (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      title TEXT NOT NULL,
+      source_path TEXT NOT NULL,
+      kind TEXT NOT NULL DEFAULT 'markdown',
+      latest_version INTEGER NOT NULL DEFAULT 1,
+      created_at TEXT NOT NULL,
+      updated_at TEXT NOT NULL,
+      UNIQUE(task_id, source_path)
+    );
+    CREATE INDEX IF NOT EXISTS idx_documents_task ON documents(task_id);
+    CREATE TABLE IF NOT EXISTS document_versions (
+      document_id INTEGER NOT NULL REFERENCES documents(id) ON DELETE CASCADE,
+      version INTEGER NOT NULL,
+      file_path TEXT NOT NULL,
+      size INTEGER NOT NULL,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY(document_id, version)
+    );
   `);
   // 迁移：旧库的单 path 字段 -> paths JSON 数组
   const cols = db.prepare('PRAGMA table_info(projects)').all().map((c) => c.name);
@@ -101,6 +123,14 @@ export function openDb(dbPath = defaultDbPath()) {
   const commentCols = db.prepare('PRAGMA table_info(comments)').all().map((c) => c.name);
   if (!commentCols.includes('images')) {
     db.exec("ALTER TABLE comments ADD COLUMN images TEXT NOT NULL DEFAULT '[]'");
+  }
+  if (!commentCols.includes('document_id')) {
+    db.exec('ALTER TABLE comments ADD COLUMN document_id INTEGER REFERENCES documents(id) ON DELETE SET NULL');
+  }
+  // 迁移：交付文档类型（markdown / html）；旧记录全是 Markdown
+  const documentCols = db.prepare('PRAGMA table_info(documents)').all().map((c) => c.name);
+  if (!documentCols.includes('kind')) {
+    db.exec("ALTER TABLE documents ADD COLUMN kind TEXT NOT NULL DEFAULT 'markdown'");
   }
   // 迁移：最近一次执行结果标记（异常退出时写 JSON {agent, code, error, at}；NULL = 正常/无）
   const taskCols = db.prepare('PRAGMA table_info(tasks)').all().map((c) => c.name);
@@ -122,6 +152,10 @@ export function openDb(dbPath = defaultDbPath()) {
   // 迁移：融合草案的源任务清单（JSON [{id, version}]；NULL = 非融合草案；确认/放弃后清回 NULL）
   if (!taskCols.includes('merged_from')) {
     db.exec('ALTER TABLE tasks ADD COLUMN merged_from TEXT');
+  }
+  // 回收站：NULL = 正常任务；时间戳 = 已移入回收站，原状态保留供恢复
+  if (!taskCols.includes('deleted_at')) {
+    db.exec('ALTER TABLE tasks ADD COLUMN deleted_at TEXT');
   }
   return db;
 }
@@ -167,13 +201,13 @@ export function updateProject(db, id, { name, paths, mainDir } = {}) {
   return parseProject(db.prepare('SELECT * FROM projects WHERE id = ?').get(id));
 }
 
-// 删除项目：只允许没有未取消任务的项目；其任务与评论由外键 ON DELETE CASCADE 一并删除
+// 删除项目：只允许没有任何任务（含回收站）的项目，避免绕过回收站级联永久删除
 export function deleteProject(db, id) {
   const project = db.prepare('SELECT * FROM projects WHERE id = ?').get(id);
   if (!project) throw new DbError('NOT_FOUND', `project ${id} not found`);
-  const active = db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE project_id = ? AND status != 'canceled'").get(id).n;
+  const active = db.prepare('SELECT COUNT(*) AS n FROM tasks WHERE project_id = ?').get(id).n;
   if (active > 0) {
-    throw new DbError('INVALID_TRANSITION', `项目「${project.name}」下还有 ${active} 个未取消任务，请先取消或删除它们`);
+    throw new DbError('INVALID_TRANSITION', `项目「${project.name}」下还有 ${active} 个任务（含回收站），请先彻底清理`);
   }
   db.prepare('DELETE FROM projects WHERE id = ?').run(id);
   return { deleted: 1 };
@@ -352,7 +386,9 @@ export const AGENT_NAMES = ['codex', 'kimi', 'reasonix', 'dsh'];
 // compaction_guard：kimi 会话上下文压缩护栏（null = runner.mjs 的 COMPACTION_GUARD_DEFAULT）：
 //   { enabled, warn, stop }——压缩 warn 次写预警评论、stop 次自动停止并把任务置 blocked（防摘要套摘要的质量漂移）
 // notify_webhook：任务执行完成通知的 Webhook 地址（企业微信群机器人，null = 不通知；runner 收尾时 POST 一条文本消息）
-const SETTING_DEFAULTS = () => ({ agents: [...AGENT_NAMES], prompt_new: null, prompt_resume: null, prompt_qa: null, prompt_merge: null, tunnel_url: null, access_token: null, compaction_guard: null, notify_webhook: null });
+// genispace_key：Genispace（codex 上游中转平台）平台 API key（null = 由 quota.mjs 从 CC Switch 配置
+//   ~/.cc-switch/cc-switch.db 自动发现；设置页可手动覆盖，30-40 位字母数字的平台 key）
+const SETTING_DEFAULTS = () => ({ agents: [...AGENT_NAMES], prompt_new: null, prompt_resume: null, prompt_qa: null, prompt_merge: null, tunnel_url: null, access_token: null, compaction_guard: null, notify_webhook: null, genispace_key: null });
 const SETTING_KEYS = Object.keys(SETTING_DEFAULTS());
 const PROMPT_KEYS = ['prompt_new', 'prompt_resume', 'prompt_qa', 'prompt_merge'];
 
@@ -414,6 +450,12 @@ export function updateSettings(db, patch = {}) {
       }
       value = value.trim();
     }
+    if (key === 'genispace_key') {
+      if (typeof value !== 'string' || !/^[A-Za-z0-9]{30,40}$/.test(value.trim())) {
+        throw new DbError('VALIDATION', 'genispace_key 必须是 30-40 位字母数字的平台 API key（传 null 或空串清除、恢复自动发现）');
+      }
+      value = value.trim();
+    }
     upsert.run(key, JSON.stringify(value));
     cur[key] = value;
   }
@@ -442,8 +484,8 @@ export function markReviewSeen(db, taskId) {
 
 // ---------- tasks ----------
 
-export function listTasks(db, { projectId, projectIds, status, includeCanceled = true } = {}) {
-  const where = [];
+export function listTasks(db, { projectId, projectIds, status, includeCanceled = true, deletedOnly = false } = {}) {
+  const where = [deletedOnly ? 'tasks.deleted_at IS NOT NULL' : 'tasks.deleted_at IS NULL'];
   const args = [];
   // projectIds（多选筛选，主界面项目多选用）优先于 projectId；空数组 = 不过滤
   if (projectIds != null) {
@@ -451,7 +493,8 @@ export function listTasks(db, { projectId, projectIds, status, includeCanceled =
   } else if (projectId != null) { where.push('project_id = ?'); args.push(projectId); }
   if (status) { where.push('status = ?'); args.push(status); }
   if (!includeCanceled) { where.push("status != 'canceled'"); }
-  const sql = `SELECT tasks.*, (SELECT COUNT(*) FROM comments WHERE comments.task_id = tasks.id) AS comment_count FROM tasks${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY tasks.id`;
+  const order = deletedOnly ? 'tasks.deleted_at DESC, tasks.id DESC' : 'tasks.id';
+  const sql = `SELECT tasks.*, (SELECT COUNT(*) FROM comments WHERE comments.task_id = tasks.id) AS comment_count, (SELECT COUNT(*) FROM documents WHERE documents.task_id = tasks.id) AS document_count FROM tasks${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY ${order}`;
   return db.prepare(sql).all(...args);
 }
 
@@ -469,7 +512,7 @@ export function getTaskWithComments(db, id) {
   const paths = JSON.parse(task.project_paths || '[]');
   const comments = db.prepare('SELECT * FROM comments WHERE task_id = ? ORDER BY id').all(id)
     .map((c) => ({ ...c, images: JSON.parse(c.images || '[]') }));
-  return { ...task, project_paths: paths, project_path: paths[0] ?? null, comments };
+  return { ...task, project_paths: paths, project_path: paths[0] ?? null, comments, documents: listDocuments(db, { taskId: id, includeDeleted: true }) };
 }
 
 export function createTask(db, { projectId, title, description = '', status = 'todo', priority = 'normal' }) {
@@ -504,6 +547,7 @@ export function normalizeTags(v) {
 // 状态跳转校验状态机；进入 done 必须 by === 'user'（人工验收）。
 export function updateTask(db, id, patch, { by = 'agent' } = {}) {
   const task = getTask(db, id);
+  if (task.deleted_at) throw new DbError('TASK_DELETED', `任务 #${id} 已在回收站，请先恢复`, { current: task });
   if (patch.version == null) throw new DbError('VALIDATION', 'version is required (optimistic concurrency)');
   if (patch.version !== task.version) {
     throw new DbError('VERSION_CONFLICT', `task ${id} version conflict: expected ${task.version}, got ${patch.version}`, { current: task });
@@ -564,11 +608,12 @@ export function updateTask(db, id, patch, { by = 'agent' } = {}) {
 export function claimTask(db, id, { threadId = null } = {}) {
   const ts = now();
   const r = db.prepare(
-    "UPDATE tasks SET status = 'in_progress', version = version + 1, updated_at = ?, thread_id = COALESCE(?, thread_id) WHERE id = ? AND status = 'todo'"
+    "UPDATE tasks SET status = 'in_progress', version = version + 1, updated_at = ?, thread_id = COALESCE(?, thread_id) WHERE id = ? AND status = 'todo' AND deleted_at IS NULL"
   ).run(ts, threadId, id);
   if (r.changes > 0) return getTask(db, id);
   const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
   if (!task) throw new DbError('NOT_FOUND', `task ${id} not found`);
+  if (task.deleted_at) throw new DbError('TASK_DELETED', `任务 #${id} 已在回收站，请先恢复`, { current: task });
   throw new DbError('CLAIM_CONFLICT', `task ${id} is not in todo (current: ${task.status})`, { current: task });
 }
 
@@ -595,21 +640,68 @@ export function setTaskExecOpts(db, id, execOpts) {
   db.prepare('UPDATE tasks SET exec_opts = ? WHERE id = ?').run(execOpts, id);
 }
 
-// 删除任务（评论随外键级联删除）。只允许已取消状态；批量在同一个事务里，任一不满足整体回滚。
-export function deleteTasks(db, ids) {
+function normalizeTaskIds(ids) {
   if (!Array.isArray(ids) || ids.length === 0 || !ids.every(Number.isInteger)) {
     throw new DbError('VALIDATION', 'ids 必须是非空整数数组');
   }
-  const get = db.prepare('SELECT id, status FROM tasks WHERE id = ?');
-  const del = db.prepare('DELETE FROM tasks WHERE id = ?');
-  db.exec('BEGIN');
+  return [...new Set(ids)];
+}
+
+// 回收站只改变数据生命周期，不改变任务状态；进行中任务须先停止执行
+export function trashTasks(db, ids) {
+  const uniq = normalizeTaskIds(ids);
+  const get = db.prepare('SELECT * FROM tasks WHERE id = ?');
+  const trash = db.prepare('UPDATE tasks SET deleted_at = ?, version = version + 1, updated_at = ? WHERE id = ?');
+  const ts = now();
+  db.exec('BEGIN IMMEDIATE');
   try {
-    for (const id of ids) {
+    for (const id of uniq) {
       const t = get.get(id);
       if (!t) throw new DbError('NOT_FOUND', `task ${id} not found`);
-      if (t.status !== 'canceled') {
-        throw new DbError('INVALID_TRANSITION', `task ${id} is ${t.status}，只能删除已取消的任务`);
-      }
+      if (t.deleted_at) throw new DbError('TASK_DELETED', `任务 #${id} 已在回收站`, { current: t });
+      if (t.status === 'in_progress') throw new DbError('INVALID_TRANSITION', `任务 #${id} 正在执行，请先停止再移入回收站`, { current: t });
+      trash.run(ts, ts, id);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  return { trashed: uniq.length };
+}
+
+export function restoreTasks(db, ids) {
+  const uniq = normalizeTaskIds(ids);
+  const get = db.prepare('SELECT * FROM tasks WHERE id = ?');
+  const restore = db.prepare('UPDATE tasks SET deleted_at = NULL, version = version + 1, updated_at = ? WHERE id = ?');
+  const ts = now();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const id of uniq) {
+      const t = get.get(id);
+      if (!t) throw new DbError('NOT_FOUND', `task ${id} not found`);
+      if (!t.deleted_at) throw new DbError('INVALID_TRANSITION', `任务 #${id} 不在回收站`, { current: t });
+      restore.run(ts, id);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  return { restored: uniq.length };
+}
+
+// 彻底删除仅限回收站；评论、交付索引与未查看标记随外键级联，项目记忆保留
+export function deleteTasks(db, ids) {
+  const uniq = normalizeTaskIds(ids);
+  const get = db.prepare('SELECT id, deleted_at FROM tasks WHERE id = ?');
+  const del = db.prepare('DELETE FROM tasks WHERE id = ?');
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    for (const id of uniq) {
+      const t = get.get(id);
+      if (!t) throw new DbError('NOT_FOUND', `task ${id} not found`);
+      if (!t.deleted_at) throw new DbError('INVALID_TRANSITION', `任务 #${id} 不在回收站，不能彻底删除`);
       del.run(id);
     }
     db.exec('COMMIT');
@@ -617,7 +709,7 @@ export function deleteTasks(db, ids) {
     db.exec('ROLLBACK');
     throw err;
   }
-  return { deleted: ids.length };
+  return { deleted: uniq.length };
 }
 
 // ---------- 任务合并融合（两段式：草案 → 确认/放弃） ----------
@@ -647,6 +739,7 @@ export function mergeTasks(db, ids) {
     const sources = uniq.map((id) => getTask(db, id));
     const pid = sources[0].project_id; // 草案落第一个源任务的项目（允许跨项目合并）
     for (const t of sources) {
+      if (t.deleted_at) throw new DbError('TASK_DELETED', `任务 #${t.id} 已在回收站，请先恢复`, { current: t });
       if (!MERGEABLE_STATUSES.includes(t.status)) {
         throw new DbError('INVALID_TRANSITION', `任务 #${t.id} 是「${t.status}」，已取消/进行中的任务不能参与合并`, { current: t });
       }
@@ -685,6 +778,7 @@ export function mergeTasks(db, ids) {
 // 同事务把源任务全部置已取消并互链评论，草案的 merged_from 清回 NULL（溯源留在评论与描述里）。
 export function confirmMerge(db, draftId) {
   const draft = getTask(db, draftId);
+  if (draft.deleted_at) throw new DbError('TASK_DELETED', `任务 #${draftId} 已在回收站，请先恢复`, { current: draft });
   const mf = parseMergedFrom(draft);
   if (!mf) throw new DbError('VALIDATION', `任务 #${draftId} 不是待确认的融合草案`);
   db.exec('BEGIN');
@@ -723,6 +817,141 @@ export function cancelMerge(db, draftId) {
   }
   updateTask(db, draftId, { version: draft.version, status: 'canceled' });
   return getTask(db, draftId);
+}
+
+// ---------- 任务交付产物（项目主目录内的 Markdown / HTML → 看板快照 + 版本索引） ----------
+
+export const MAX_DOCUMENT_BYTES = 2 * 1024 * 1024;
+
+export function documentsDir(dbPath) {
+  return join(dirname(dbPath), 'documents');
+}
+
+function documentVersions(db, documentId) {
+  return db.prepare('SELECT version, size, created_at FROM document_versions WHERE document_id = ? ORDER BY version DESC').all(documentId);
+}
+
+function withDocumentVersions(db, row) {
+  if (!row) return row;
+  const kind = row.kind === 'html' ? 'html' : 'markdown';
+  return {
+    ...row,
+    kind,
+    preview_url: kind === 'html' ? `/html-preview.html?id=${row.id}` : null,
+    versions: documentVersions(db, row.id),
+  };
+}
+
+export function listDocuments(db, { taskId, projectIds, includeDeleted = false } = {}) {
+  const where = [];
+  const args = [];
+  if (!includeDeleted) where.push('tasks.deleted_at IS NULL');
+  if (taskId != null) { where.push('d.task_id = ?'); args.push(taskId); }
+  if (projectIds?.length) {
+    where.push(`tasks.project_id IN (${projectIds.map(() => '?').join(',')})`);
+    args.push(...projectIds);
+  }
+  const rows = db.prepare(`SELECT d.*, tasks.project_id, projects.name AS project_name, tasks.title AS task_title
+    FROM documents d JOIN tasks ON tasks.id = d.task_id JOIN projects ON projects.id = tasks.project_id
+    ${where.length ? 'WHERE ' + where.join(' AND ') : ''} ORDER BY d.updated_at DESC, d.id DESC`).all(...args);
+  return rows.map((row) => withDocumentVersions(db, row));
+}
+
+export function getDocument(db, id) {
+  const row = db.prepare(`SELECT d.*, tasks.project_id, projects.name AS project_name, tasks.title AS task_title
+    FROM documents d JOIN tasks ON tasks.id = d.task_id JOIN projects ON projects.id = tasks.project_id WHERE d.id = ?`).get(id);
+  if (!row) throw new DbError('NOT_FOUND', `document ${id} not found`);
+  return withDocumentVersions(db, row);
+}
+
+export function getDocumentContent(db, documentsRoot, id, version) {
+  const doc = getDocument(db, id);
+  const selected = version ?? doc.latest_version;
+  if (!Number.isInteger(selected) || selected < 1 || selected > doc.latest_version) {
+    throw new DbError('NOT_FOUND', `document ${id} version ${selected} not found`);
+  }
+  const row = db.prepare('SELECT version, size, file_path, created_at FROM document_versions WHERE document_id = ? AND version = ?').get(id, selected);
+  if (!row) throw new DbError('NOT_FOUND', `document ${id} version ${selected} not found`);
+  const filePath = resolve(documentsRoot, row.file_path);
+  if (relative(documentsRoot, filePath).startsWith('..') || isAbsolute(relative(documentsRoot, filePath))) {
+    throw new DbError('NOT_FOUND', `document ${id} version ${selected} not found`);
+  }
+  let content;
+  try { content = readFileSync(filePath, 'utf8'); }
+  catch { throw new DbError('NOT_FOUND', `document ${id} version ${selected} snapshot not found`); }
+  return { ...doc, selected_version: { version: row.version, size: row.size, created_at: row.created_at }, content };
+}
+
+function readDocumentSource(db, taskId, sourcePath) {
+  if (typeof sourcePath !== 'string' || !sourcePath.trim()) throw new DbError('VALIDATION', 'path is required');
+  const ext = extname(sourcePath).toLowerCase();
+  if (!['.md', '.markdown', '.html', '.htm'].includes(ext)) {
+    throw new DbError('VALIDATION', '只支持登记 .md / .markdown / .html / .htm 文件');
+  }
+  const kind = ['.html', '.htm'].includes(ext) ? 'html' : 'markdown';
+  const task = db.prepare('SELECT tasks.*, projects.name AS project_name, projects.main_dir FROM tasks JOIN projects ON projects.id = tasks.project_id WHERE tasks.id = ?').get(taskId);
+  if (!task) throw new DbError('NOT_FOUND', `task ${taskId} not found`);
+  if (task.deleted_at) throw new DbError('TASK_DELETED', `任务 #${taskId} 已在回收站，请先恢复`, { current: task });
+  const mainDir = realpathSync(resolveMainDir(task));
+  let filePath;
+  try { filePath = realpathSync(resolve(mainDir, sourcePath.trim())); }
+  catch { throw new DbError('NOT_FOUND', `文件不存在：${sourcePath}`); }
+  const rel = relative(mainDir, filePath);
+  if (!rel || rel.startsWith('..') || isAbsolute(rel)) {
+    throw new DbError('VALIDATION', '只能登记项目主目录内的 Markdown / HTML 文件');
+  }
+  const stat = statSync(filePath);
+  if (!stat.isFile()) throw new DbError('VALIDATION', '路径必须是文件');
+  if (stat.size === 0 || stat.size > MAX_DOCUMENT_BYTES) {
+    throw new DbError('VALIDATION', `文件大小须为 1 字节～${MAX_DOCUMENT_BYTES / 1024 / 1024}MB`);
+  }
+  const content = readFileSync(filePath, 'utf8');
+  if (content.includes('\0')) throw new DbError('VALIDATION', '文件必须是 UTF-8 文本');
+  return { filePath, content, size: stat.size, kind, snapshotExt: kind === 'html' ? 'html' : 'md' };
+}
+
+// 同一任务的同一源文件重复登记 = 新版本。快照落盘与索引/文档评论在同一事务收尾，
+// 失败时回滚索引并删除本次新快照；源文件永不修改。
+export function registerDocument(db, taskId, { sourcePath, title } = {}, documentsRoot) {
+  if (!documentsRoot) throw new DbError('VALIDATION', 'documentsRoot is required');
+  const source = readDocumentSource(db, taskId, sourcePath);
+  const cleanTitle = String(title || basename(source.filePath, extname(source.filePath))).trim();
+  if (!cleanTitle) throw new DbError('VALIDATION', '文档标题不能为空');
+  if (cleanTitle.length > 200) throw new DbError('VALIDATION', '文档标题最多 200 字符');
+  let snapshotPath = null;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const ts = now();
+    let doc = db.prepare('SELECT * FROM documents WHERE task_id = ? AND source_path = ?').get(taskId, source.filePath);
+    if (doc) {
+      const nextTitle = String(title || doc.title).trim();
+      db.prepare('UPDATE documents SET title = ?, latest_version = latest_version + 1, updated_at = ? WHERE id = ?').run(nextTitle, ts, doc.id);
+      doc = { ...doc, title: nextTitle, latest_version: doc.latest_version + 1 };
+    } else {
+      const r = db.prepare('INSERT INTO documents (task_id, title, source_path, kind, latest_version, created_at, updated_at) VALUES (?, ?, ?, ?, 1, ?, ?)')
+        .run(taskId, cleanTitle, source.filePath, source.kind, ts, ts);
+      doc = { id: Number(r.lastInsertRowid), title: cleanTitle, latest_version: 1 };
+    }
+    const rel = `${taskId}/${doc.id}/v${doc.latest_version}.${source.snapshotExt}`;
+    snapshotPath = join(documentsRoot, rel);
+    mkdirSync(dirname(snapshotPath), { recursive: true });
+    writeFileSync(snapshotPath, source.content, { encoding: 'utf8', flag: 'wx' });
+    db.prepare('INSERT INTO document_versions (document_id, version, file_path, size, created_at) VALUES (?, ?, ?, ?, ?)')
+      .run(doc.id, doc.latest_version, rel, source.size, ts);
+    const comment = addComment(db, taskId, {
+      author: 'agent',
+      body: source.kind === 'html'
+        ? `HTML 页面《${doc.title}》v${doc.latest_version} 已登记：[打开 HTML 页面](/html-preview.html?id=${doc.id}&v=${doc.latest_version})，或点击下方卡片。`
+        : `交付文档《${doc.title}》v${doc.latest_version} 已登记，点击下方卡片阅读。`,
+      documentId: doc.id,
+    });
+    db.exec('COMMIT');
+    return { ...getDocument(db, doc.id), comment_id: comment.id };
+  } catch (err) {
+    db.exec('ROLLBACK');
+    if (snapshotPath) { try { unlinkSync(snapshotPath); } catch { /* 快照可能尚未创建 */ } }
+    throw err;
+  }
 }
 
 // ---------- comments ----------
@@ -795,13 +1024,14 @@ export function saveAttachments(dir, taskId, files) {
 // author 三种：user / agent / system。system 是服务端内部通知（自动回收、状态回退、合并互链等），
 // 外部入口（API/CLI）不允许伪造，只收 user/agent；「最新一轮」/答复模式/验收意见提取都以
 // author==='user' 为界，system 评论不会顶歪这些边界（这正是引入 system 的原因）
-export function addComment(db, taskId, { author = 'user', body, images = [] }) {
+export function addComment(db, taskId, { author = 'user', body, images = [], documentId = null }) {
   if ((!body || !body.trim()) && images.length === 0) throw new DbError('VALIDATION', 'comment body is required');
   if (!['user', 'agent', 'system'].includes(author)) throw new DbError('VALIDATION', `invalid author: ${author}`);
-  getTask(db, taskId);
+  const task = getTask(db, taskId);
+  if (task.deleted_at) throw new DbError('TASK_DELETED', `任务 #${taskId} 已在回收站，请先恢复`, { current: task });
   const ts = now();
-  const r = db.prepare('INSERT INTO comments (task_id, author, body, images, created_at) VALUES (?, ?, ?, ?, ?)')
-    .run(taskId, author, (body || '').trim(), JSON.stringify(images), ts);
+  const r = db.prepare('INSERT INTO comments (task_id, author, body, images, document_id, created_at) VALUES (?, ?, ?, ?, ?, ?)')
+    .run(taskId, author, (body || '').trim(), JSON.stringify(images), documentId, ts);
   db.prepare('UPDATE tasks SET updated_at = ? WHERE id = ?').run(ts, taskId);
   const row = db.prepare('SELECT * FROM comments WHERE id = ?').get(r.lastInsertRowid);
   return { ...row, images: JSON.parse(row.images || '[]') };

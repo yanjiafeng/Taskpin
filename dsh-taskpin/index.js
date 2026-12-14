@@ -1,6 +1,6 @@
 // dsh-taskpin：Taskpin 任务看板对接插件。
-// 1) 给 dsh agent 注册四个模型可见的原生工具（taskboard_show / taskboard_comment /
-//    taskboard_update / taskboard_transition），agent 执行看板任务时直接调工具回写看板，
+// 1) 给 dsh agent 注册五个模型可见的原生工具（taskboard_show / taskboard_comment /
+//    taskboard_update / taskboard_transition / taskboard_document），agent 执行看板任务时直接调工具回写看板，
 //    不必再通过 bash 拼 taskctl 命令。看板 API 走本机回环（Host 为 127.0.0.1 免认证），
 //    地址默认 http://127.0.0.1:47824，可用环境变量 TASKBOARD_API 覆盖。
 // 2) 进度上报：dsh headless 只在跑完后把最终答复打一次 stdout，执行过程全程静默，
@@ -154,6 +154,23 @@ export function apply(ctx) {
       return JSON.stringify(await api('POST', `/api/tasks/${args.task_id}/comments`, {
         author: args.author ?? 'agent',
         body: args.body,
+      }));
+    },
+  }));
+
+  ctx.tools.register(defineTool({
+    name: 'taskboard_document',
+    description: '登记任务生成的 Markdown 文档或 HTML 页面，让看板评论出现可点击的产物卡片，并收入全局文档库。path 必须是项目主目录内的 .md/.markdown/.html/.htm 文件；同一任务的同一文件重复登记会保存为新版本。HTML 生成/更新后尽快登记，不必等收尾；返回的 preview_url 可直接打开，评论里附上它。HTML 须为自包含单文件（内联 CSS/JS/资源）。不要只在评论里写本地路径。',
+    parameters: {
+      task_id: TASK_ID,
+      path: { type: 'string', required: true, description: '项目主目录内的 Markdown / HTML 文件绝对路径或相对路径' },
+      title: { type: 'string', description: '文档展示标题（默认取文件名）' },
+    },
+    output: { schema: { type: 'string' }, render: (_args, v) => asText(v) },
+    async execute(args) {
+      return JSON.stringify(await api('POST', `/api/tasks/${args.task_id}/documents`, {
+        path: args.path,
+        title: args.title,
       }));
     },
   }));

@@ -1,19 +1,36 @@
 // REST API 路由。统一 JSON 错误格式 {error: {code, message}}。
 import {
   listProjects, createProject, updateProject, deleteProject, listTasks, getTaskWithComments,
-  createTask, updateTask, claimTask, addComment, deleteTasks, getSettings, updateSettings,
+  createTask, updateTask, claimTask, addComment, trashTasks, restoreTasks, deleteTasks, getSettings, updateSettings,
   saveAttachments, mergeTasks, confirmMerge, cancelMerge, compactComments, DbError,
-  listReviewSeen, markReviewSeen,
+  listReviewSeen, markReviewSeen, registerDocument, listDocuments, getDocumentContent,
   ATTACHMENT_MIME_EXT,
 } from './db.mjs';
 import { PROMPT_DEFAULTS, AUTO_CLAIM_PROMPT, getAgentOptions } from './runner.mjs';
-import { readFile } from 'node:fs/promises';
+import { readFile, rm } from 'node:fs/promises';
 import { join, normalize } from 'node:path';
 
 // 附件路由的 ext→mime（由 db.mjs 的白名单反推，白名单改动只动 db.mjs 一处）
 const ATTACHMENT_EXT_MIME = Object.fromEntries(
   Object.entries(ATTACHMENT_MIME_EXT).map(([mime, ext]) => [ext, mime]),
 );
+
+// HTML 交付快照的原始响应也保持隔离；正式页面另用 public/html-preview.html 经 Authorization 拉取，
+// 避免把隧道 Token 放在 HTML 自己能读到的 URL query 里。无 allow-same-origin = 不透明源。
+const HTML_PREVIEW_CSP = [
+  "sandbox allow-scripts allow-modals allow-popups allow-downloads",
+  "default-src 'none'",
+  "script-src 'unsafe-inline' http: https:",
+  "style-src 'unsafe-inline' http: https:",
+  "img-src data: blob: http: https:",
+  "font-src data: http: https:",
+  "media-src data: blob: http: https:",
+  "connect-src 'none'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'self'",
+].join('; ');
 
 // 从评论记录里找回附件原始文件名（下载回显用）；历史字符串条目没有名字，返回 null
 function findAttachmentName(db, taskId, rel) {
@@ -31,6 +48,7 @@ const ERROR_STATUS = {
   VERSION_CONFLICT: 409,
   CLAIM_CONFLICT: 409,
   RUN_IN_PROGRESS: 409,
+  TASK_DELETED: 409,
   INVALID_TRANSITION: 422,
   DONE_REQUIRES_USER: 403,
   AGENT_DISABLED: 403,
@@ -68,11 +86,33 @@ function readBody(req) {
   });
 }
 
-export function createApiHandler({ db, broadcast, runner, tunnel, attachmentsDir, quota, tts }) {
+export function createApiHandler({ db, broadcast, runner, tunnel, attachmentsDir, documentsDir, quota, tts }) {
+  function assertNotRunning(ids) {
+    if (!Array.isArray(ids)) return;
+    for (const id of ids) {
+      if (runner.output(id)) throw new DbError('RUN_IN_PROGRESS', `任务 #${id} 的 Agent 仍在执行，请先停止再移入回收站`);
+    }
+  }
+
+  async function purgeTasks(ids) {
+    assertNotRunning(ids);
+    const result = deleteTasks(db, ids);
+    const results = await Promise.allSettled(ids.flatMap((id) => [
+      rm(join(attachmentsDir, String(id)), { recursive: true, force: true }),
+      rm(join(documentsDir, String(id)), { recursive: true, force: true }),
+    ]));
+    for (const result of results) {
+      if (result.status === 'rejected') console.error(`[taskboard] 清理已删除任务的文件失败: ${result.reason}`);
+    }
+    return result;
+  }
+
   return async function handleApi(req, res, url) {
-    const m = url.pathname.match(/^\/api\/tasks\/(\d+)(\/claim|\/comments|\/execute|\/run|\/run\/output|\/merge-confirm|\/merge-cancel|\/review-seen)?$/);
+    const m = url.pathname.match(/^\/api\/tasks\/(\d+)(\/claim|\/comments|\/documents|\/execute|\/run|\/run\/output|\/merge-confirm|\/merge-cancel|\/review-seen|\/restore|\/permanent)?$/);
     const pm = url.pathname.match(/^\/api\/projects\/(\d+)$/);
     const am = url.pathname.match(/^\/api\/attachments\/(\d+)\/([\w.-]+)$/);
+    const dm = url.pathname.match(/^\/api\/documents\/(\d+)$/);
+    const htmlPreview = url.pathname.match(/^\/api\/documents\/(\d+)\/preview$/);
     try {
       // 评论附件（文件在 attachments/<taskId>/ 下，只允许该目录内的平文件名）：
       // 图片 inline 显示；非图片强制下载（Content-Disposition 带回原始文件名，也防内联执行）
@@ -169,7 +209,7 @@ export function createApiHandler({ db, broadcast, runner, tunnel, attachmentsDir
         broadcast('projects');
         return sendJson(res, 200, project);
       }
-      // 删除项目：仅限没有未取消任务的项目（任务/评论级联删除）
+      // 删除项目：仅限没有任何任务（含回收站），避免绕过回收站级联永久删除
       if (pm && req.method === 'DELETE') {
         const result = deleteProject(db, Number(pm[1]));
         broadcast('projects');
@@ -188,6 +228,34 @@ export function createApiHandler({ db, broadcast, runner, tunnel, attachmentsDir
       }
       if (req.method === 'POST' && url.pathname === '/api/tunnel/restart') {
         return sendJson(res, 202, tunnel.restart());
+      }
+
+      // 任务交付文档：全局文档库 / 单文档指定版本内容（Markdown 快照）
+      if (req.method === 'GET' && url.pathname === '/api/documents') {
+        const projectId = url.searchParams.get('project_id');
+        const projectIds = projectId == null ? undefined
+          : projectId.split(',').map((s) => Number(s.trim())).filter((n) => Number.isInteger(n) && n > 0);
+        return sendJson(res, 200, listDocuments(db, { projectIds }));
+      }
+      if (req.method === 'GET' && dm) {
+        const rawVersion = url.searchParams.get('version');
+        const version = rawVersion == null ? undefined : Number(rawVersion);
+        return sendJson(res, 200, getDocumentContent(db, documentsDir, Number(dm[1]), version));
+      }
+      // HTML 原始快照：由预览外壳带 Authorization 拉取后放进沙箱 iframe；也便于 API 验证/下载
+      if (req.method === 'GET' && htmlPreview) {
+        const rawVersion = url.searchParams.get('version');
+        const version = rawVersion == null ? undefined : Number(rawVersion);
+        const doc = getDocumentContent(db, documentsDir, Number(htmlPreview[1]), version);
+        if (doc.kind !== 'html') throw new DbError('VALIDATION', '该交付文档不是 HTML 页面');
+        res.writeHead(200, {
+          'content-type': 'text/html; charset=utf-8',
+          'content-security-policy': HTML_PREVIEW_CSP,
+          'referrer-policy': 'no-referrer',
+          'x-content-type-options': 'nosniff',
+          'cache-control': 'no-store',
+        });
+        return res.end(doc.content);
       }
 
       // tasks collection
@@ -217,10 +285,32 @@ export function createApiHandler({ db, broadcast, runner, tunnel, attachmentsDir
         return sendJson(res, 201, task);
       }
 
-      // 批量删除（仅已取消；事务，任一不满足整体失败）
+      if (req.method === 'GET' && url.pathname === '/api/tasks/trash') {
+        return sendJson(res, 200, listTasks(db, { deletedOnly: true, includeCanceled: true }));
+      }
+      if (req.method === 'POST' && url.pathname === '/api/tasks/trash-empty') {
+        const ids = listTasks(db, { deletedOnly: true }).map((t) => t.id);
+        const result = ids.length ? await purgeTasks(ids) : { deleted: 0 };
+        broadcast();
+        return sendJson(res, 200, result);
+      }
+      // 移入回收站可恢复；批量在同一个事务里，任一不满足整体失败
       if (req.method === 'POST' && url.pathname === '/api/tasks/batch-delete') {
         const body = await readBody(req);
-        const result = deleteTasks(db, body.ids);
+        assertNotRunning(body.ids);
+        const result = trashTasks(db, body.ids);
+        broadcast();
+        return sendJson(res, 200, result);
+      }
+      if (req.method === 'POST' && url.pathname === '/api/tasks/batch-restore') {
+        const body = await readBody(req);
+        const result = restoreTasks(db, body.ids);
+        broadcast();
+        return sendJson(res, 200, result);
+      }
+      if (req.method === 'POST' && url.pathname === '/api/tasks/batch-purge') {
+        const body = await readBody(req);
+        const result = await purgeTasks(body.ids);
         broadcast();
         return sendJson(res, 200, result);
       }
@@ -253,7 +343,18 @@ export function createApiHandler({ db, broadcast, runner, tunnel, attachmentsDir
           return sendJson(res, 200, task);
         }
         if (req.method === 'DELETE' && !sub) {
-          const result = deleteTasks(db, [id]);
+          assertNotRunning([id]);
+          const result = trashTasks(db, [id]);
+          broadcast();
+          return sendJson(res, 200, result);
+        }
+        if (req.method === 'POST' && sub === '/restore') {
+          const result = restoreTasks(db, [id]);
+          broadcast();
+          return sendJson(res, 200, result);
+        }
+        if (req.method === 'DELETE' && sub === '/permanent') {
+          const result = await purgeTasks([id]);
           broadcast();
           return sendJson(res, 200, result);
         }
@@ -297,6 +398,15 @@ export function createApiHandler({ db, broadcast, runner, tunnel, attachmentsDir
           const seen = markReviewSeen(db, id);
           broadcast(); // 其它设备（手机/PC）经 SSE 同步摘掉未查看标记
           return sendJson(res, 200, seen);
+        }
+        if (req.method === 'POST' && sub === '/documents') {
+          const body = await readBody(req);
+          const document = registerDocument(db, id, {
+            sourcePath: body.path ?? body.source_path,
+            title: body.title,
+          }, documentsDir);
+          broadcast('tasks');
+          return sendJson(res, 201, document);
         }
         if (req.method === 'POST' && sub === '/comments') {
           const body = await readBody(req);

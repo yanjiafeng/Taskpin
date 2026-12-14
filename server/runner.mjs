@@ -68,8 +68,13 @@ function countKimiCompactions(logPath) {
   return n;
 }
 
-export const EFFORTS = ['low', 'medium', 'high']; // 思考强度（codex / reasonix 生效）
+export const EFFORTS = ['low', 'medium', 'high']; // 思考强度（reasonix 生效）
+// codex 的思考档位多一个 xhigh（codex 0.177 实测接受 model_reasoning_effort="xhigh"；reasonix 未验证，不跟着加）
+export const CODEX_EFFORTS = [...EFFORTS, 'xhigh'];
 export const CODEX_SANDBOXES = ['read-only', 'workspace-write', 'danger-full-access'];
+// codex 实际可执行权限档：不含 read-only——看板执行协议要求 agent 写回（评论/流转/登记文档），
+// 只读沙箱下 taskctl 写 SQLite 必然失败，执行注定「正常退出但什么都没干成」（#350 实测踩坑）
+export const CODEX_PERMISSIONS = ['workspace-write', 'danger-full-access', 'approve-for-me', 'yolo'];
 // reasonix 的权限模式（run --permission-mode）；看板的 codex 沙箱名会映射过去
 export const REASONIX_MODES = ['manual', 'ask', 'auto', 'acceptEdits', 'dontAsk', 'plan', 'bypassPermissions'];
 const REASONIX_MODE_MAP = { 'read-only': 'plan', 'workspace-write': 'auto', 'danger-full-access': 'bypassPermissions', yolo: 'bypassPermissions' };
@@ -79,7 +84,7 @@ const REASONIX_MODE_MAP = { 'read-only': 'plan', 'workspace-write': 'auto', 'dan
 // kimi 不支持：-p 与 -y/--auto 互斥，0.36.0 / 2.7.1 实测）。
 // 模型清单是动态的，由 getAgentOptions() 读各家 CLI 本地配置补齐，这里只列档位。
 export const AGENT_OPTIONS = {
-  codex: { efforts: EFFORTS, permissions: [...CODEX_SANDBOXES, 'yolo'] },
+  codex: { efforts: CODEX_EFFORTS, permissions: CODEX_PERMISSIONS },
   // kimi 的 -p 不能与 --auto/-y 组合，思考/权限不生效
   kimi: { efforts: [], permissions: [] },
   reasonix: { efforts: EFFORTS, permissions: [...REASONIX_MODES, 'yolo'] },
@@ -140,20 +145,35 @@ export function getAgentOptions() {
   };
 }
 
-// Codex / Reasonix 从 CLI 输出识别会话 id（输出滚动截断，必须边收边解析，取最后一处匹配）。
+// 各 agent 从 CLI 输出识别会话 id（输出滚动截断，必须边收边解析，取最后一处匹配）。
+// codex 用 --json 事件流：首行 {"type":"thread.started","thread_id":"uuid"}；
+// reasonix 是 stream-json 结果行的 session_id。
 // Kimi 的工具输出可能原样带出其他任务的 resume 行，不能据此认领会话；统一按 state.json
 // 定位本进程的新会话，续跑则直接使用 resumeId。
 const SESSION_PATTERNS = {
-  codex: /session id: ([0-9a-f-]{36})/g,
+  codex: /"thread_id":"([0-9a-f-]{36})"/g,
   reasonix: /"session_id":"([^"]+)"/g, // stream-json 事件流末尾的 {"type":"result"} 结果行
   // dsh headless 只在结束时打印最终 assistant 文本，无会话 id 可解析 → 不支持续跑
 };
 
 // 从 CLI 输出解析上下文/token 用量（详情抽屉「上下文大小」的数据源）。
-// codex 尾部打印 "tokens used\n12,345"（会话累计）；reasonix 结果行带 usage 字段；kimi 无输出 → null。
+// codex 用 --json：{"type":"turn.completed","usage":{input_tokens,cached_input_tokens,output_tokens,...}}；
+// reasonix 结果行带 usage 字段；kimi 无输出 → null。
 export function parseUsage(agent, output) {
   if (!output) return null;
   if (agent === 'codex') {
+    const line = output.trim().split('\n').reverse().find((l) => l.startsWith('{"type":"turn.completed"'));
+    if (line) {
+      try {
+        const u = JSON.parse(line).usage;
+        if (u) {
+          const input = u.input_tokens ?? 0;
+          const outputTokens = u.output_tokens ?? 0;
+          return { input_tokens: input, output_tokens: outputTokens, tokens: input + outputTokens };
+        }
+      } catch { /* 截断的半行 JSON，回落旧格式 */ }
+    }
+    // 旧版 codex 文本输出：尾部 "tokens used\n12,345"（会话累计）
     const m = /tokens used\s*\n\s*([\d,]+)/.exec(output);
     return m ? { tokens: Number(m[1].replace(/,/g, '')) } : null;
   }
@@ -193,6 +213,21 @@ export function parseReasonixResult(output) {
   try { return JSON.parse(line); } catch { return null; }
 }
 
+// codex --json 事件流里提取最后一条 agent 发言（item.completed / agent_message），
+// 替代原始 JSON 行作收尾评论尾部；找不到返回 null（回落原始尾部）
+export function parseCodexLastMessage(output) {
+  if (!output) return null;
+  let last = null;
+  for (const line of output.split('\n')) {
+    if (!line.startsWith('{"type":"item.completed"')) continue;
+    try {
+      const item = JSON.parse(line).item;
+      if (item?.type === 'agent_message' && typeof item.text === 'string' && item.text) last = item.text;
+    } catch { /* 截断的半行 JSON，跳过 */ }
+  }
+  return last;
+}
+
 // reasonix 的 --resume 需要会话文件完整路径；按 session_id 在 Reasonix home 下定位
 function findReasonixSessionFile(sessionId) {
   const projectsDir = join(process.env.REASONIX_HOME || join(homedir(), '.reasonix'), 'projects');
@@ -228,21 +263,29 @@ function buildCommand(agent, prompt, cwd, dbDir, { model, effort, permission, re
   if (agent === 'codex') {
     const args = ['exec'];
     const yolo = permission === 'yolo'; // YOLO：跳过所有审批且无沙箱（--dangerously-bypass-approvals-and-sandbox）
+    const afm = permission === 'approve-for-me'; // 自动评审档：approval 请求走自动 review（内部 workspace-write 沙箱）
+    // --json：JSONL 事件流（thread.started 会话 id / item.completed 过程事件 / turn.completed 用量），
+    // 替代易碎的文本横幅解析；reasonix 的 stream-json 是同款思路
     if (resumeId) {
-      // resume 子命令没有 -s/--add-dir：沙箱用 -c 覆盖，工作区可写根沿用原会话
-      args.push('resume', '--skip-git-repo-check');
+      // resume 子命令没有 -s/--add-dir/--approve-for-me：沙箱用 -c 覆盖（自动评审档降级为 workspace-write），
+      // 工作区可写根沿用原会话
+      args.push('resume', '--skip-git-repo-check', '--json');
       if (yolo) args.push('--dangerously-bypass-approvals-and-sandbox');
+      else if (afm) args.push('-c', 'sandbox_mode=workspace-write');
       else if (CODEX_SANDBOXES.includes(permission)) args.push('-c', `sandbox_mode=${permission}`);
     } else if (yolo) {
       // YOLO 与 -s/--add-dir 互斥（无沙箱即全机可写，无需放行看板库目录）
-      args.push('--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check', '-C', cwd);
+      args.push('--dangerously-bypass-approvals-and-sandbox', '--skip-git-repo-check', '-C', cwd, '--json');
+    } else if (afm) {
+      // 自动评审档：内部 workspace-write 沙箱 + 额外放行看板数据库目录（0.177 实测可与 --add-dir 组合）
+      args.push('--approve-for-me', '--skip-git-repo-check', '-C', cwd, '--add-dir', dbDir, '--json');
     } else {
       // workspace-write 沙箱 + 额外放行看板数据库目录（taskctl 要直写 SQLite）
       const sandbox = CODEX_SANDBOXES.includes(permission) ? permission : 'workspace-write';
-      args.push('-s', sandbox, '--skip-git-repo-check', '-C', cwd, '--add-dir', dbDir);
+      args.push('-s', sandbox, '--skip-git-repo-check', '-C', cwd, '--add-dir', dbDir, '--json');
     }
     if (model) args.push('-m', model);
-    if (EFFORTS.includes(effort)) args.push('-c', `model_reasoning_effort=${effort}`);
+    if (CODEX_EFFORTS.includes(effort)) args.push('-c', `model_reasoning_effort=${effort}`);
     if (resumeId) args.push(resumeId);
     args.push(prompt);
     return { cmd, args, cwd };
@@ -299,8 +342,9 @@ export const PROMPT_DEFAULTS = {
     '4. 验收标准检查（铁律）：若任务涉及代码改动/功能实现/文件产出（开发类），描述中必须有「验收标准」。没有 → 不要开始实现：comment（body 以 [提问] 开头，主动给出 2-4 条可验证的验收标准草案，如"运行 X 命令输出 Y"、"页面 Z 出现 W"）后 update --status blocked，等用户确认。拿不准算不算开发类时宁问勿猜；纯调研/问答类不强制',
     '5. 开工确认（铁律）：开发类任务，只有任务描述或用户评论中明确出现「开工」二字时才允许开始实现。还没有 → 不要动手：comment（body 以 [提问] 开头，概述你的实现计划/方案要点，请用户确认后回复「开工」）后 update --status blocked，等用户确认（答复会触发续跑，届时再动工）。与第 4 步的验收标准同时缺失时，合并成一条 [提问] 一次问清；纯调研/问答类不受限',
     '6. 在上述路径下定位对应仓库，完成实现，并运行相关测试自验证；开发类任务须对照描述中的「验收标准」逐条验证',
-    "7. {{tctl}} comment {{task_id}} --author agent --body '<结果摘要：变更内容、验证命令与结果、验收标准逐项核对、遗留疑点>'",
-    '8. {{tctl}} update {{task_id}} --status in_review --if-version <当前 version>',
+    '7. 若本轮生成或更新了 Markdown 交付文档或 HTML 页面，必须逐份登记：{{tctl}} doc add {{task_id}} --path <项目主目录内的文件路径> --title <展示标题>（DSH 改用 dsh-taskpin 的 taskboard_document 工具）。HTML 生成/更新后尽快登记，不必等收尾；登记返回 preview_url，交付评论附这个可点击链接。不要只写本地路径；同一文件重复登记会生成新版本。HTML 须为自包含单文件（内联 CSS/JS/资源），不要引用未登记的本地相对资源',
+    "8. {{tctl}} comment {{task_id}} --author agent --body '<结果摘要：变更内容、验证命令与结果、验收标准逐项核对、遗留疑点>'",
+    '9. {{tctl}} update {{task_id}} --status in_review --if-version <当前 version>',
     '',
     '需要用户决策或信息不全时，不要猜测：comment（body 以 [提问] 开头，列出问题和可选方案）后 update --status blocked，等用户答复并重新执行你（会续跑本会话）。无法解决的硬阻塞同样 comment 说明后置 blocked。',
     '里程碑落盘（铁律）：长任务每完成一个可独立验证的里程碑就 git commit 一次，并用 {{tctl}} comment {{task_id}} --author agent 写一条进度评论（已完成什么/下一步是什么）——执行可能被中断、或因上下文压缩超阈值被看板自动停止，未落盘的进度会丢失。',
@@ -313,8 +357,9 @@ export const PROMPT_DEFAULTS = {
     '1. {{tctl}} show --compact {{task_id}} —— 重点阅读你上次交付/提问后用户新写的评论（答复或验收意见；images 字段是图片绝对路径，用读图工具查看）。--compact 会折叠早期评论并剔除 [runner] 进程记录以节省上下文；确需全文时去掉 --compact 重读',
     '2. 若主目录存在 .taskpin/TASKBOARD_RULES.md，按需参考；项目记忆在首轮执行时已注入（本会话上下文中已有，续跑不再重复注入），需要更多历史细节时用 {{tctl}} memory search 检索',
     '3. 按答复/意见继续修改，并运行相关测试自验证；开发类任务对照描述中的「验收标准」逐条验证；标准仍缺失时不要猜：comment（body 以 [提问] 开头，给出验收标准草案）后 update --status blocked 等用户确认；开工确认同样适用：用户尚未明确说过「开工」（描述或任一用户评论含「开工」二字）时不要实现，comment（body 以 [提问] 开头，概述实现计划请用户回复「开工」）后 update --status blocked 等确认',
-    "4. {{tctl}} comment {{task_id}} --author agent --body '<本轮变更摘要、验证结果、验收标准逐项核对、遗留疑点>'",
-    '5. {{tctl}} update {{task_id}} --status in_review --if-version <当前 version>',
+    '4. 若本轮生成或更新了 Markdown 交付文档或 HTML 页面，必须逐份登记：{{tctl}} doc add {{task_id}} --path <项目主目录内的文件路径> --title <展示标题>（DSH 改用 taskboard_document 工具）。HTML 生成/更新后尽快登记，不必等收尾；登记返回 preview_url，交付评论附这个可点击链接。同一文件重复登记会生成新版本。HTML 须为自包含单文件（内联 CSS/JS/资源），不要引用未登记的本地相对资源',
+    "5. {{tctl}} comment {{task_id}} --author agent --body '<本轮变更摘要、验证结果、验收标准逐项核对、遗留疑点>'",
+    '6. {{tctl}} update {{task_id}} --status in_review --if-version <当前 version>',
     '',
     '仍有需要用户决策的问题：comment（body 以 [提问] 开头，列出问题和可选方案）后 update --status blocked 等待答复，不要猜测。',
     '里程碑落盘（铁律）：长任务每完成一个可独立验证的里程碑就 git commit 一次，并用 {{tctl}} comment {{task_id}} --author agent 写一条进度评论——执行可能被中断、或因上下文压缩超阈值被看板自动停止，未落盘的进度会丢失。',
@@ -378,9 +423,10 @@ export const AUTO_CLAIM_PROMPT = [
   '1. taskctl show <id> —— 完整阅读任务描述与全部评论（评论里可能有验收标准和前轮进展；images 字段是图片绝对路径，用读图工具查看）',
   '2. taskctl claim <id> —— 原子认领；返回 CLAIM_CONFLICT 说明已被抢走，放弃它换下一个',
   '3. 在任务描述指定的仓库完成实现（show 返回的 project_paths 是查找范围提示，不限于此），运行相关测试自验证',
-  "4. taskctl comment <id> --author agent --body '<结果摘要：变更内容、验证命令与结果、遗留疑点>'",
-  '5. taskctl update <id> --status in_review --if-version <当前 version> —— 交付待验收',
-  '6. 需要用户决策或信息不全：comment（body 以 [提问] 开头，列出问题和可选方案）后 update --status blocked；硬阻塞同样 comment 说明后置 blocked',
+  '4. 若生成或更新了 Markdown 交付文档或 HTML 页面，逐份执行 taskctl doc add <id> --path <项目主目录内的文件路径> --title <展示标题> 登记；HTML 生成/更新后尽快登记，不必等收尾，并把返回的 preview_url 附到评论。不要只写本地路径；同一文件重复登记会生成新版本。HTML 须为自包含单文件（内联 CSS/JS/资源），不要引用未登记的本地相对资源',
+  "5. taskctl comment <id> --author agent --body '<结果摘要：变更内容、验证命令与结果、遗留疑点>'",
+  '6. taskctl update <id> --status in_review --if-version <当前 version> —— 交付待验收',
+  '7. 需要用户决策或信息不全：comment（body 以 [提问] 开头，列出问题和可选方案）后 update --status blocked；硬阻塞同样 comment 说明后置 blocked',
   '',
   '铁律：',
   '- 一次只认领一个任务；永远不要置 done（done 只能由用户验收，系统也会拒绝）',
@@ -435,7 +481,7 @@ function buildPrompt(task, projectPaths, { resume, mode, templates, agent, memor
   const withMemory = memorySection ? `${prompt}\n\n${memorySection}` : prompt;
   // dsh 沙箱内 taskctl 直写看板数据库会被权限拦截；dsh-taskpin 插件工具走 HTTP 不受限
   if (agent === 'dsh') {
-    return `${withMemory}\n\n环境提示：你运行在 DeepSeek Harness 中，已内置 taskboard_show / taskboard_comment / taskboard_update / taskboard_transition 四个原生工具——回写看板（读任务/发评论/改描述/流转状态）优先用工具而不是 taskctl CLI。taskboard_show 默认 compact 折叠早期评论省 token，确需全文再传 compact=false。`;
+    return `${withMemory}\n\n环境提示：你运行在 DeepSeek Harness 中，已内置 taskboard_show / taskboard_comment / taskboard_update / taskboard_transition / taskboard_document 五个原生工具——回写看板（读任务/发评论/改描述/流转状态/登记交付产物）优先用工具而不是 taskctl CLI。taskboard_show 默认 compact 折叠早期评论省 token，确需全文再传 compact=false。`;
   }
   return withMemory;
 }
@@ -472,7 +518,13 @@ export function createRunner({ db, broadcast, dbPath, spawnFn = spawn, reapGrace
     if (!settings.agents.includes(agent)) {
       throw new DbError('AGENT_DISABLED', `agent ${agent} 已在设置页停用`);
     }
+    // codex 的 read-only 沙箱下 agent 无法写回看板（taskctl 写 SQLite 被拦），执行协议不可行（#350 实测），
+    // 在认领/流转之前拦截，不留残留；旧 exec_opts 记忆里残留的 read-only 会在此报清晰错误
+    if (agent === 'codex' && options.permission && !CODEX_PERMISSIONS.includes(options.permission)) {
+      throw new DbError('VALIDATION', `codex 不支持以 ${options.permission} 沙箱执行：只读沙箱下 agent 无法写回看板（评论/流转/登记文档），执行注定失败。可用档位：${CODEX_PERMISSIONS.join(' / ')}`);
+    }
     let task = getTask(db, taskId); // 不存在则抛 NOT_FOUND
+    if (task.deleted_at) throw new DbError('TASK_DELETED', `任务 #${taskId} 已在回收站，请先恢复`, { current: task });
     if (runs.has(taskId)) {
       throw new DbError('RUN_IN_PROGRESS', `task ${taskId} already has a running ${runs.get(taskId).agent}`);
     }
@@ -647,7 +699,7 @@ export function createRunner({ db, broadcast, dbPath, spawnFn = spawn, reapGrace
       setTaskExecOpts(db, taskId, JSON.stringify({
         agent,
         ...(options.model ? { model: options.model } : {}),
-        ...(EFFORTS.includes(options.effort) ? { effort: options.effort } : {}),
+        ...(CODEX_EFFORTS.includes(options.effort) ? { effort: options.effort } : {}),
         ...(options.permission ? { permission: options.permission } : {}),
         at: new Date().toISOString(),
       }));
@@ -714,6 +766,11 @@ export function createRunner({ db, broadcast, dbPath, spawnFn = spawn, reapGrace
     if (rxResult && typeof rxResult.result === 'string' && rxResult.result) {
       // reasonix 输出是 JSON 结果行，提取 result 文本避免评论里糊一整行 JSON
       tail = rxResult.result;
+    }
+    if (run.agent === 'codex') {
+      // codex 是 --json 事件流：提取最后一条 agent 发言，避免评论里糊原始 JSON 行
+      const cxMsg = parseCodexLastMessage(run.output);
+      if (cxMsg) tail = cxMsg;
     }
     try {
       addComment(db, taskId, {

@@ -1,5 +1,6 @@
 // 看板前端：项目切换、列渲染、拖拽/按钮改状态、详情抽屉、SSE 实时刷新。
 import { fmtDateTime, fmtClock } from './timefmt.js';
+import { htmlSrcdoc } from './html-preview.js';
 
 const COLUMNS = ['backlog', 'todo', 'in_progress', 'blocked', 'in_review', 'done'];
 // 状态元数据：label 用于展示，desc 为列头说明文字；颜色由 CSS 按 data-col/data-status 渲染
@@ -31,7 +32,7 @@ const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
 ));
 
 // 轻量 markdown 渲染（评论正文用）：先整体转义防 XSS，再转换语法。
-// 支持：围栏/行内代码、标题(# ~ ####)、无序/有序列表、**加粗**、*斜体*、[链接](http(s)://…)。
+// 支持：围栏/行内代码、标题(# ~ ####)、无序/有序列表、**加粗**、*斜体*、http(s) 与站内 / 开头链接。
 // 代码块/行内代码/链接先替换成占位符，避免被后续规则二次处理，结尾统一还原。
 function md(src) {
   const raw = String(src ?? '');
@@ -41,7 +42,7 @@ function md(src) {
   let text = esc(raw);
   text = text.replace(/```[^\n`]*\n?([\s\S]*?)```/g, (m, code) => keep(`<pre class="md-code"><code>${code.replace(/\n$/, '')}</code></pre>`));
   text = text.replace(/`([^`\n]+)`/g, (m, code) => keep(`<code class="md-inline">${code}</code>`));
-  text = text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, (m, label, url) => keep(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`));
+  text = text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+|\/[^)\s]+)\)/g, (m, label, url) => keep(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`));
   const inline = (s) => s
     .replace(/\*\*([^*\n]+)\*\*/g, '<strong>$1</strong>')
     .replace(/\*(\S(?:[^*\n]*\S)?)\*/g, '<em>$1</em>');
@@ -84,6 +85,11 @@ const state = {
   projectIds: loadProjectIds(), // 多选项目筛选（[] = 全部项目），持久化在 localStorage
   projectPanelOpen: false, // 多选面板展开状态（SSE/项目重载重渲时保持）
   tasks: [],
+  documents: [], // 全部交付文档的索引（内容按需打开时加载）
+  trash: [],
+  trashSelected: new Set(),
+  openDocument: null,
+  documentVersionFilter: 'latest',
   runs: new Map(), // taskId -> {agent, pid, started_at}
   colToggles: {}, // 移动端手风琴：col -> true=固定展开 / false=固定折叠
   showCanceled: localStorage.getItem('taskboard_canceled') === '1',
@@ -101,6 +107,7 @@ localStorage.removeItem('taskboard_review_seen'); // 旧版本地缓存（localS
 
 // 可参与合并融合的任务状态（与 server/db.mjs 的 MERGEABLE_STATUSES 保持一致；已取消/进行中除外）
 const MERGEABLE_STATUSES = ['backlog', 'todo', 'blocked', 'in_review', 'done'];
+function canSelectTask(t) { return t.status !== 'in_progress' && !state.runs.has(t.id); }
 
 // ---------- Token 与 API ----------
 function getToken() { return localStorage.getItem('taskboard_token') || ''; }
@@ -257,15 +264,26 @@ async function loadProjects() {
 async function loadTasks() {
   const qs = state.projectIds.length ? `project_id=${state.projectIds.join(',')}&` : '';
   // review-seen 单独容错：旧版服务进程（未重启）没这个接口时不拖垮整个看板加载，保持现有标记
-  const [tasks, runs, reviewSeen] = await Promise.all([
+  const [tasks, runs, reviewSeen, documents, trash] = await Promise.all([
     api(`/api/tasks?${qs}include_canceled=1`),
     api('/api/runs'),
     api('/api/review-seen').catch(() => null),
+    api('/api/documents').catch(() => null), // 旧版服务进程无文档接口时保持看板可用
+    api('/api/tasks/trash').catch(() => null),
   ]);
   state.tasks = tasks;
   state.runs = new Map(runs.map((r) => [r.task_id, r]));
   if (reviewSeen) state.reviewSeen = reviewSeen;
+  if (documents) state.documents = documents;
+  if (trash) state.trash = trash;
+  const visibleIds = new Set(tasks.map((t) => t.id));
+  for (const id of state.selected) if (!visibleIds.has(id)) state.selected.delete(id);
+  for (const id of state.trashSelected) if (!state.trash.some((t) => t.id === id)) state.trashSelected.delete(id);
+  $('#documents-count').textContent = String(state.documents.length);
+  $('#trash-count').textContent = String(state.trash.length);
   renderBoard();
+  updateBatchBar();
+  if (!$('#trash-backdrop').classList.contains('hidden')) renderTrash();
   scheduleRunsPoll();
   if (state.openTaskId != null) await refreshDrawer();
 }
@@ -396,6 +414,7 @@ function stripAnsi(s) {
 
 function cardHtml(t) {
   const comments = t.comment_count ? `💬 ${t.comment_count}` : '';
+  const documents = t.document_count ? `📄 ${t.document_count}` : '';
   const run = state.runs.get(t.id);
   // 执行中样式只认任务状态：状态已离开「进行中」的（提问进阻塞/已交付等），
   // 即使进程尚未退出也不再闪——残留的 run 只保留一个停止入口（防进程挂死时无法杀）
@@ -447,8 +466,8 @@ function cardHtml(t) {
   }
   const runRow = (execTag || failBadge || runBtn)
     ? `<div class="c-run">${execTag}${failBadge}${runBtn}</div>` : '';
-  // 多选模式（合并融合）：可合并状态的卡片显示勾选框；已勾选的加选中态
-  const selectable = state.selectMode && MERGEABLE_STATUSES.includes(t.status);
+  // 多选模式：非执行中任务可勾选；合并资格在批量栏单独判断
+  const selectable = state.selectMode && canSelectTask(t);
   const checked = selectable && state.selected.has(t.id);
   // 融合草案标记（merged_from 非空 = 待确认的合并草案）
   const draftPill = t.merged_from ? '<span class="pill merge-draft" title="融合草案：确认后源任务将取消">🧬 融合草案</span>' : '';
@@ -470,6 +489,7 @@ function cardHtml(t) {
         ${projPill}
         <span class="pill prio-${esc(t.priority)}">● ${esc(PRIORITY_LABEL[t.priority] || t.priority)}</span>
         ${comments ? `<span class="pill">${comments}</span>` : ''}
+        ${documents ? `<span class="pill" title="${t.document_count} 份交付文档/页面">${documents}</span>` : ''}
         <span class="pill">🕐 ${esc(fmtLocal(t.updated_at))}</span>
       </div>
       ${runRow}
@@ -489,7 +509,6 @@ function renderBoard() {
             <span class="name">${STATUS_META[s].label}</span>
             <span class="count">${tasks.length}</span>
             ${s === 'backlog' || s === 'todo' ? '<button class="add" title="新建任务">＋</button>' : ''}
-            ${s === 'canceled' ? '<button class="add clear-canceled" title="删除全部已取消任务">🗑</button>' : ''}
           </div>
           <div class="column-caption">${STATUS_META[s].desc}</div>
         </div>
@@ -515,11 +534,11 @@ function renderBoard() {
   board.querySelectorAll('.card').forEach((card) => {
     card.onclick = () => {
       const id = Number(card.dataset.id);
-      // 多选模式：点卡片 = 勾选/取消勾选（仅可合并状态可勾），不开抽屉
+      // 多选模式：点卡片 = 勾选/取消勾选；执行中任务先停止再清理
       if (state.selectMode) {
         const t = state.tasks.find((x) => x.id === id);
-        if (!t || !MERGEABLE_STATUSES.includes(t.status)) {
-          toast('「已取消」和「进行中」的任务不能参与合并融合');
+        if (!t || !canSelectTask(t)) {
+          toast('执行中的任务请先停止，再移入回收站');
           return;
         }
         if (state.selected.has(id)) state.selected.delete(id);
@@ -542,24 +561,6 @@ function renderBoard() {
     btn.onclick = (e) => {
       e.stopPropagation();
       openOutputView(Number(btn.dataset.output));
-    };
-  });
-  // 批量删除当前视图下全部已取消任务
-  board.querySelectorAll('.clear-canceled').forEach((btn) => {
-    btn.onclick = async (e) => {
-      e.stopPropagation();
-      const ids = visibleTasks('canceled').map((t) => t.id);
-      if (!ids.length) return;
-      if (!(await confirmDlg(`确定删除当前视图下 ${ids.length} 个已取消任务？此操作不可恢复`, { okText: '全部删除', danger: true }))) return;
-      withLoading(btn, async () => {
-        try {
-          await api('/api/tasks/batch-delete', { method: 'POST', body: { ids } });
-          toast(`已删除 ${ids.length} 个任务`);
-          scheduleReload();
-        } catch (err) {
-          toast(err.message, 'error');
-        }
-      });
     };
   });
   board.querySelectorAll('[data-stop]').forEach((btn) => {
@@ -639,11 +640,31 @@ function updateBatchBar() {
   if (!state.selectMode) return;
   const n = state.selected.size;
   $('#batch-count').textContent = `已选 ${n} 个`;
-  const btn = $('#batch-merge');
-  btn.disabled = n < 2 || n > 5;
-  btn.title = n < 2 || n > 5
-    ? '勾选 2~5 个任务后可合并融合'
-    : '合并融合成一个新需求：先出草案，确认后原任务才取消';
+  const selectedTasks = state.tasks.filter((t) => state.selected.has(t.id));
+  const canMerge = n >= 2 && n <= 5 && selectedTasks.every((t) => MERGEABLE_STATUSES.includes(t.status));
+  const mergeBtn = $('#batch-merge');
+  mergeBtn.disabled = !canMerge;
+  mergeBtn.title = canMerge
+    ? '合并融合成一个新需求：先出草案，确认后原任务才取消'
+    : '勾选 2~5 个非已取消、非进行中的任务后可合并融合';
+  $('#batch-trash').disabled = n === 0;
+}
+
+async function submitTrash(btn) {
+  const ids = [...state.selected].sort((a, b) => a - b);
+  if (!ids.length) return;
+  if (!(await confirmDlg(`把选中的 ${ids.length} 个任务移入回收站？之后可在回收站恢复。`, { okText: '移入回收站', danger: true }))) return;
+  await withLoading(btn, async () => {
+    try {
+      await api('/api/tasks/batch-delete', { method: 'POST', body: { ids } });
+      toggleSelectMode(false);
+      toast(`已把 ${ids.length} 个任务移入回收站`);
+      scheduleReload();
+    } catch (err) {
+      toast(err.message, 'error');
+      scheduleReload();
+    }
+  });
 }
 
 // 合并融合第一步：POST /api/tasks/merge 建草案 + 服务端自动发起融合执行；成功则退出多选。
@@ -699,7 +720,7 @@ function mdToSpeech(src) {
   let text = String(src ?? '');
   text = text.replace(/```[\s\S]*?```/g, ' '); // 围栏代码块不朗读
   text = text.replace(/`([^`\n]+)`/g, '$1'); // 行内代码去反引号、保留内容
-  text = text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+)\)/g, '$1'); // 链接只读文字
+  text = text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+|\/[^)\s]+)\)/g, '$1'); // 链接只读文字
   text = text.replace(/^To resume this session:.*$/gm, ' '); // [runner] 尾部的续跑提示不读
   text = text.replace(/^\s*\|[\s:|-]*-[\s:|-]*\|\s*$/gm, ' '); // 表格分隔行
   text = text.replace(/^\s*\|(.*)\|\s*$/gm, (m, inner) => // 表格行：单元格用顿号连读
@@ -1021,6 +1042,34 @@ let outputStick = true;
 // stream_attempt、usage、tool_progress 等只作过程心跳，不展示；
 // stdout/stderr 混刷的 warning:/INFO 日志（同一条会重复多次）照常滤掉
 const RX_NOISE = /^(warning: |\d{4}\/\d{2}\/\d{2} \d{2}:\d{2}:\d{2} (INFO|WARN|WARNING|ERROR|DEBUG)\b)/;
+// codex 的 rust 日志与 stdin 提示（--json 模式下混进 stderr 的噪音）
+const CX_NOISE = /^(Reading additional input from stdin|\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d+Z\s)/;
+
+// codex --json 的单个事件行转成可读文本（无法识别的返回 null）
+function codexEventText(l) {
+  let j;
+  try { j = JSON.parse(l); } catch { return null; } // 截断的半行 JSON，丢弃
+  if (j.type === 'item.completed' && j.item) {
+    const it = j.item;
+    switch (it.type) {
+      case 'agent_message': return typeof it.text === 'string' ? it.text : null;
+      case 'error': return `⚠ ${it.message || '错误'}`;
+      case 'command_execution': {
+        const cmd = typeof it.command === 'string' ? it.command.replace(/\s+/g, ' ').trim() : '';
+        return cmd ? `▸ ${cmd.length > 200 ? `${cmd.slice(0, 200)}…` : cmd}` : null;
+      }
+      case 'file_change': {
+        const n = Array.isArray(it.changes) ? it.changes.length : 0;
+        return n ? `✓ 文件变更（${n} 处）` : null;
+      }
+      case 'mcp_tool_call': return it.tool ? `▸ ${it.server || 'mcp'}/${it.tool}` : null;
+      case 'web_search': return it.query ? `▸ 搜索 ${it.query}` : null;
+      default: return null; // reasoning / todo_list / 其他类型不展示
+    }
+  }
+  if (j.type === 'error') return `⚠ ${j.message || '错误'}`;
+  return null; // thread.started / turn.started / turn.completed 等心跳事件不展示
+}
 
 // tool.args 是 JSON 字符串：提取最典型的参数（命令/路径），提取不了就截断原文
 function rxToolArgs(tool) {
@@ -1051,6 +1100,19 @@ function dedupeDshTail(lines) {
 function formatRunOutput(agent, raw) {
   const lines = stripAnsi(raw).split('\n');
   if (agent === 'dsh') return dedupeDshTail(lines.filter((l) => !l.startsWith('dsh-usage: '))).join('\n').trim();
+  if (agent === 'codex') {
+    const out = [];
+    for (const l of lines) {
+      let text = null;
+      if (l.startsWith('{')) text = codexEventText(l);
+      else if (!CX_NOISE.test(l)) text = l; // 非 JSON 行：banner / 旧版文本输出等，保留（噪音除外）
+      if (text === null || !text.trim()) continue;
+      const last = out[out.length - 1];
+      if (last && last.text === text) last.n++;
+      else out.push({ text, n: 1 });
+    }
+    return out.map((e) => (e.n > 1 ? `${e.text}（×${e.n}）` : e.text)).join('\n').trim();
+  }
   if (agent !== 'reasonix') return lines.join('\n').trim();
   const out = [];
   for (const l of lines) {
@@ -1132,6 +1194,289 @@ function closeOutputView() {
   $('#output-backdrop').classList.add('hidden');
 }
 
+// ---------- 交付文档库与 Markdown / HTML 阅读器 ----------
+function documentPreviewUrl(id, version) {
+  const url = new URL('/html-preview.html', location.origin);
+  url.searchParams.set('id', String(id));
+  if (version) url.searchParams.set('v', String(version));
+  const token = getToken();
+  if (token) url.hash = `token=${encodeURIComponent(token)}`;
+  return url.toString();
+}
+
+function documentCardHtml(doc) {
+  const latest = doc.versions?.[0];
+  const html = doc.kind === 'html';
+  const info = `<span class="document-stamp${html ? ' html' : ''}">${html ? 'HTML' : 'MD'}</span>
+    <span class="document-card-info"><span class="document-card-title">${esc(doc.title)}</span><span class="document-card-meta"><span class="document-version-badge">v${doc.latest_version}</span>${esc(fmtLocal(doc.updated_at))}${latest ? ` · ${esc(fmtSize(latest.size))}` : ''}</span></span>`;
+  if (html) {
+    return `<div class="task-doc-card html-doc-card">
+      <a class="document-html-open" href="${esc(documentPreviewUrl(doc.id))}" target="_blank" rel="noopener noreferrer" title="在新窗口打开 HTML 页面">${info}<span class="document-card-open">在新窗口打开 ↗</span></a>
+      <button type="button" class="document-card-details" data-open-document="${doc.id}" title="预览、源码与历史版本" aria-label="查看 ${esc(doc.title)} 的预览、源码与历史版本">查看</button>
+    </div>`;
+  }
+  return `<button type="button" class="task-doc-card" data-open-document="${doc.id}">${info}<span class="document-card-open">查看 →</span></button>`;
+}
+
+function openDocumentsLibrary() {
+  const project = $('#documents-project');
+  const selected = project.value;
+  project.innerHTML = '<option value="">全部项目</option>'
+    + state.projects.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  project.value = state.projects.some((p) => String(p.id) === selected) ? selected : '';
+  renderDocumentsLibrary();
+  $('#documents-backdrop').classList.remove('hidden');
+  setTimeout(() => $('#documents-search').focus({ preventScroll: true }), 50);
+}
+
+function closeDocumentsLibrary() {
+  $('#documents-backdrop').classList.add('hidden');
+  $('#documents-btn').focus({ preventScroll: true });
+}
+
+function openTrash() {
+  const project = $('#trash-project');
+  const selectedProject = project.value;
+  project.innerHTML = '<option value="">全部项目</option>'
+    + state.projects.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  project.value = state.projects.some((p) => String(p.id) === selectedProject) ? selectedProject : '';
+  const status = $('#trash-status');
+  const selectedStatus = status.value;
+  status.innerHTML = '<option value="">全部状态</option>'
+    + [...COLUMNS, 'canceled'].map((s) => `<option value="${s}">${esc(STATUS_META[s].label)}</option>`).join('');
+  status.value = [...COLUMNS, 'canceled'].includes(selectedStatus) ? selectedStatus : '';
+  renderTrash();
+  $('#trash-backdrop').classList.remove('hidden');
+  setTimeout(() => $('#trash-search').focus({ preventScroll: true }), 50);
+}
+
+function closeTrash() {
+  $('#trash-backdrop').classList.add('hidden');
+  state.trashSelected.clear();
+  $('#trash-btn').focus({ preventScroll: true });
+}
+
+function filteredTrash() {
+  const q = $('#trash-search').value.trim().toLowerCase();
+  const projectId = Number($('#trash-project').value) || null;
+  const status = $('#trash-status').value;
+  return state.trash.filter((t) => {
+    if (projectId && t.project_id !== projectId) return false;
+    if (status && t.status !== status) return false;
+    return !q || `#${t.id} ${t.title}`.toLowerCase().includes(q);
+  });
+}
+
+function renderTrash() {
+  const rows = filteredTrash();
+  const selectedCount = state.trashSelected.size;
+  $('#trash-total').textContent = `${state.trash.length} 个任务`;
+  $('#trash-selected').textContent = `已选 ${selectedCount} 个`;
+  $('#trash-restore-selected').disabled = selectedCount === 0;
+  $('#trash-purge-selected').disabled = selectedCount === 0;
+  $('#trash-empty').disabled = state.trash.length === 0;
+  const allSelected = rows.length > 0 && rows.every((t) => state.trashSelected.has(t.id));
+  $('#trash-select-all').textContent = allSelected ? '取消全选当前结果' : '全选当前结果';
+  $('#trash-select-all').disabled = rows.length === 0;
+  $('#trash-list').innerHTML = rows.length ? rows.map((t) => `
+    <div class="trash-row">
+      <label class="trash-check" title="选择 #${t.id} ${esc(t.title)}"><input type="checkbox" data-trash-select="${t.id}"${state.trashSelected.has(t.id) ? ' checked' : ''}></label>
+      <div class="trash-main"><strong>#${t.id} ${esc(t.title)}</strong><span>${esc(t.project_name || state.projects.find((p) => p.id === t.project_id)?.name || `项目 ${t.project_id}`)} · 原状态：${esc(STATUS_META[t.status]?.label || t.status)} · 删除于 ${esc(fmtLocal(t.deleted_at))}</span></div>
+      <div class="trash-row-actions"><button class="btn ghost" data-trash-restore="${t.id}">恢复</button><button class="btn danger" data-trash-purge="${t.id}">彻底删除</button></div>
+    </div>`).join('') : '<div class="documents-empty">回收站是空的<br><small>任务移入回收站后可在这里恢复或彻底删除</small></div>';
+}
+
+async function restoreTrash(ids, btn) {
+  if (!ids.length) return;
+  await withLoading(btn, async () => {
+    try {
+      await api('/api/tasks/batch-restore', { method: 'POST', body: { ids } });
+      for (const id of ids) state.trashSelected.delete(id);
+      toast(`已恢复 ${ids.length} 个任务`);
+      await loadTasks();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+}
+
+async function purgeTrash(ids, btn, { empty = false } = {}) {
+  if (!ids.length && !empty) return;
+  const count = empty ? state.trash.length : ids.length;
+  if (!count) return;
+  const message = empty
+    ? `确定清空回收站？将永久删除全部 ${count} 个任务及其评论、附件和交付快照，此操作不可恢复。`
+    : `确定彻底删除选中的 ${count} 个任务？评论、附件和交付快照将一并永久删除，此操作不可恢复。`;
+  if (!(await confirmDlg(message, { okText: empty ? '清空回收站' : '彻底删除', danger: true }))) return;
+  await withLoading(btn, async () => {
+    try {
+      await api(empty ? '/api/tasks/trash-empty' : '/api/tasks/batch-purge', { method: 'POST', body: empty ? undefined : { ids } });
+      state.trashSelected.clear();
+      toast(empty ? '回收站已清空' : `已彻底删除 ${count} 个任务`);
+      await loadTasks();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+}
+
+function renderDocumentsLibrary() {
+  const q = $('#documents-search').value.trim().toLowerCase();
+  const projectId = Number($('#documents-project').value) || null;
+  const rows = [];
+  for (const doc of state.documents) {
+    if (projectId && doc.project_id !== projectId) continue;
+    const haystack = `${doc.title} ${doc.task_title} ${doc.project_name} ${doc.source_path}`.toLowerCase();
+    if (q && !haystack.includes(q)) continue;
+    const versions = state.documentVersionFilter === 'all' ? doc.versions : doc.versions.slice(0, 1);
+    for (const version of versions) rows.push({ doc, version });
+  }
+  $('#documents-total').textContent = `${rows.length} ${state.documentVersionFilter === 'all' ? '个版本' : '份文档'}`;
+  $('#documents-list').innerHTML = rows.length ? rows.map(({ doc, version }) => `
+    <button type="button" class="document-library-row" data-open-document="${doc.id}" data-document-version="${version.version}">
+      <span class="document-stamp${doc.kind === 'html' ? ' html' : ''}">${doc.kind === 'html' ? 'HTML' : 'MD'}</span>
+      <span class="document-library-main"><strong>${esc(doc.title)}</strong><span>#${doc.task_id} ${esc(doc.task_title)}</span></span>
+      <span class="document-library-project">${esc(doc.project_name)}</span>
+      <span class="document-library-time">${esc(fmtLocal(version.created_at))}<span>v${version.version} · ${version.version === doc.latest_version ? '最新' : '历史'}</span></span>
+      <span class="document-library-arrow">→</span>
+    </button>`).join('') : '<div class="documents-empty">还没有匹配的交付文档或页面<br><small>Agent 登记 Markdown / HTML 后会出现在这里</small></div>';
+}
+
+function renderDocumentReader() {
+  const doc = state.openDocument;
+  if (!doc) return;
+  setDocumentLoading(false);
+  const selected = doc.selected_version;
+  const html = doc.kind === 'html';
+  $('#document-title').textContent = doc.title;
+  $('#document-subtitle').textContent = `#${doc.task_id} ${doc.task_title} · ${doc.project_name}`;
+  $('#document-source').textContent = doc.source_path;
+  $('#document-stamp').textContent = html ? 'HTML' : 'MD';
+  $('#document-stamp').classList.toggle('html', html);
+  $('#document-version').innerHTML = doc.versions.map((v) => `<option value="${v.version}"${v.version === selected.version ? ' selected' : ''}>v${v.version} · ${esc(fmtLocal(v.created_at))}${v.version === doc.latest_version ? ' · 最新版' : ''}</option>`).join('');
+  $('#document-version-note').textContent = `${selected.version === doc.latest_version ? '最新版' : '历史版本'} · v${selected.version} · ${fmtSize(selected.size)} · 登记于 ${fmtLocal(selected.created_at)}${html ? ' · 沙箱预览，禁止访问看板登录态' : ''}`;
+  $('#document-rendered').textContent = html ? '预览' : '阅读';
+  $('#document-raw').textContent = html ? '源码' : '原文';
+  $('#document-download').textContent = html ? '下载 HTML' : '下载 Markdown';
+  $('#document-open-preview').classList.toggle('hidden', !html);
+  if (html) {
+    $('#document-open-preview').href = documentPreviewUrl(doc.id, selected.version);
+    $('#document-preview').title = `HTML 交付页面：${doc.title} v${selected.version}`;
+    $('#document-preview').srcdoc = htmlSrcdoc(doc.content);
+  } else {
+    $('#document-open-preview').removeAttribute('href');
+    $('#document-preview').srcdoc = '';
+    $('#document-content').innerHTML = md(doc.content);
+  }
+  $('#document-raw-content').textContent = doc.content;
+  $('#document-scroll').classList.toggle('is-html', html);
+  setDocumentReaderMode('rendered');
+}
+
+function setDocumentReaderMode(mode) {
+  const raw = mode === 'raw';
+  const html = state.openDocument?.kind === 'html';
+  $('#document-content').classList.toggle('hidden', raw || html);
+  $('#document-preview').classList.toggle('hidden', raw || !html);
+  $('#document-raw-content').classList.toggle('hidden', !raw);
+  $('#document-rendered').classList.toggle('active', !raw);
+  $('#document-raw').classList.toggle('active', raw);
+  $('#document-scroll').scrollTop = 0;
+}
+
+let documentReturnFocus = null;
+let documentRequestSeq = 0;
+
+function setDocumentLoading(loading) {
+  const reader = $('#document-backdrop .document-reader');
+  reader.setAttribute('aria-busy', String(loading));
+  reader.querySelectorAll('.document-reader-tools button, .document-reader-tools select, .document-reader-foot button').forEach((el) => { el.disabled = loading; });
+}
+
+function showDocumentLoading() {
+  state.openDocument = null;
+  $('#document-title').textContent = '正在读取交付文档…';
+  $('#document-subtitle').textContent = '';
+  $('#document-source').textContent = '';
+  $('#document-stamp').textContent = '…';
+  $('#document-stamp').classList.remove('html');
+  $('#document-version').innerHTML = '';
+  $('#document-version-note').textContent = '正在读取快照，网络较慢时请稍候';
+  $('#document-content').innerHTML = '<div class="document-loading" role="status"><strong>正在打开文档</strong><span>内容加载完成后即可阅读，无需重复点击</span></div>';
+  $('#document-preview').classList.add('hidden');
+  $('#document-preview').srcdoc = '';
+  $('#document-raw-content').classList.add('hidden');
+  $('#document-raw-content').textContent = '';
+  $('#document-content').classList.remove('hidden');
+  $('#document-open-preview').classList.add('hidden');
+  setDocumentLoading(true);
+}
+
+async function openDocument(id, version) {
+  const requestSeq = ++documentRequestSeq;
+  if (!documentReturnFocus || $('#document-backdrop').classList.contains('hidden')) documentReturnFocus = document.activeElement;
+  showDocumentLoading();
+  $('#document-backdrop').classList.remove('hidden');
+  $('#document-scroll').scrollTop = 0;
+  $('#document-close').focus({ preventScroll: true });
+  try {
+    const qs = version ? `?version=${encodeURIComponent(version)}` : '';
+    const doc = await api(`/api/documents/${id}${qs}`);
+    if (requestSeq !== documentRequestSeq) return;
+    state.openDocument = doc;
+    renderDocumentReader();
+    $('#document-scroll').scrollTop = 0;
+    const url = new URL(location.href);
+    const params = new URLSearchParams(url.hash.slice(1));
+    params.set('document', String(id));
+    params.set('v', String(doc.selected_version.version));
+    url.hash = params.toString();
+    history.replaceState(null, '', url);
+    $('#document-close').focus({ preventScroll: true });
+  } catch (err) {
+    if (requestSeq !== documentRequestSeq) return;
+    closeDocument();
+    toast(err.message, 'error');
+  }
+}
+
+function closeDocument() {
+  documentRequestSeq += 1;
+  $('#document-backdrop').classList.add('hidden');
+  $('#document-preview').srcdoc = ''; // 停掉历史 HTML 里的脚本/动画
+  state.openDocument = null;
+  const url = new URL(location.href);
+  const params = new URLSearchParams(url.hash.slice(1));
+  params.delete('document');
+  params.delete('v');
+  url.hash = params.toString();
+  history.replaceState(null, '', url);
+  if (documentReturnFocus?.isConnected) documentReturnFocus.focus({ preventScroll: true });
+  documentReturnFocus = null;
+}
+
+async function copyDocumentText(text, message) {
+  try { await navigator.clipboard.writeText(text); }
+  catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    document.body.appendChild(ta);
+    ta.select();
+    document.execCommand('copy');
+    ta.remove();
+  }
+  toast(message);
+}
+
+function openDocumentFromHash() {
+  const params = new URLSearchParams(location.hash.slice(1));
+  const id = Number(params.get('document'));
+  if (!Number.isInteger(id) || id < 1) return;
+  const version = Number(params.get('v')) || undefined;
+  if (state.openDocument?.id === id && state.openDocument?.selected_version.version === version) return;
+  openDocument(id, version);
+}
+
 function renderDrawer() {
   const t = state.openTask;
   if (!t) return;
@@ -1174,9 +1519,8 @@ function renderDrawer() {
   )).join('');
   const acceptBtn = targets.includes('done')
     ? '<button class="btn accept-btn" data-accept="1">✓ 验收完成</button>' : '';
-  // 已取消任务的删除入口（替代原卡片上的 × 按钮）
-  const delBtn = t.status === 'canceled'
-    ? '<button class="btn danger" id="d-del">🗑 删除任务</button>' : '';
+  const delBtn = t.status !== 'in_progress' && !state.runs.has(t.id) && !t.deleted_at
+    ? '<button class="btn danger" id="d-del">🗑 移入回收站</button>' : '';
   // 融合草案（merged_from 非空且未取消）：确认/放弃大多走隐式信号——执行本任务=确认（源任务自动取消）、
   // 取消本任务=放弃（源任务保留）；下面两个显式按钮是不执行/不动状态时的快捷操作
   let mergeDraftHtml = '';
@@ -1201,7 +1545,7 @@ function renderDrawer() {
   if (drawerRun) {
     runCtl = '<button class="btn danger" id="d-stop">■ 停止执行</button>';
   } else if (!['done', 'canceled'].includes(t.status)) {
-    const eo = (() => { try { return t.exec_opts ? JSON.parse(t.exec_opts) : null; } catch { return null; } })();
+    const eo = sanitizeExecOpts((() => { try { return t.exec_opts ? JSON.parse(t.exec_opts) : null; } catch { return null; } })());
     if (eo?.agent && state.settings.agents.includes(eo.agent)) {
       const eoDesc = [eo.agent, eo.model, eo.effort, eo.permission].filter(Boolean).join(' · ');
       runCtl = `<span class="split-run">
@@ -1219,6 +1563,7 @@ function renderDrawer() {
   }
 
   const commentHtml = (c) => {
+    const linkedDocument = c.document_id ? (t.documents || []).find((d) => d.id === c.document_id) : null;
     const isQuestion = c.author === 'agent' && c.body.trimStart().startsWith('[提问]');
     // 上下文压缩护栏的系统提示（预警/达到停止阈值/历史压缩提示）：红框醒目，普通系统通知仍是灰字虚框
     const isCompaction = c.author === 'system' && c.body.includes('压缩');
@@ -1248,6 +1593,7 @@ function renderDrawer() {
       <div class="body">${md(c.body)}</div>
       ${imgHtml.length ? `<div class="comment-imgs">${imgHtml.join('')}</div>` : ''}
       ${fileHtml.length ? `<div class="comment-files">${fileHtml.join('')}</div>` : ''}
+      ${linkedDocument ? `<div class="comment-documents">${documentCardHtml(linkedDocument)}</div>` : ''}
     </div>`;
   };
 
@@ -1298,6 +1644,11 @@ function renderDrawer() {
   const execLine = execOpts?.agent
     ? `最近执行：${[execOpts.agent, execOpts.model, execOpts.effort, execOpts.permission].filter(Boolean).join(' · ')}${execOpts.at ? `（${fmtLocal(execOpts.at)}）` : ''}`
     : '';
+  const taskDocuments = t.documents || [];
+  const taskDocumentsHtml = taskDocuments.length ? `
+    <div class="d-sec">交付文档与页面 ${taskDocuments.length}</div>
+    <div class="task-doc-list">${taskDocuments.map(documentCardHtml).join('')}</div>
+    <div class="document-source-note">「在新窗口打开」直接打开 HTML，「查看」进入预览、源码与历史版本。快照随任务保存，源文件仍在项目目录。</div>` : '';
 
   // 布局：左侧属性栏 + 右侧评论流（demo C 选定方向）；执行输出不在详情里，走卡片上的弹框
   $('#drawer').innerHTML = `
@@ -1324,6 +1675,7 @@ function renderDrawer() {
           <input id="d-tag-input" placeholder="回车或逗号添加" maxlength="20">
         </div>
         <div class="row"><button class="btn primary" id="d-save">保存修改</button></div>
+        ${taskDocumentsHtml}
         <div class="d-sec">状态操作</div>
         <div class="row status-actions">${moveBtns || '<span style="color:var(--text-dim)">终态，无可用操作</span>'}</div>
         ${acceptBtn}
@@ -1521,15 +1873,14 @@ function renderDrawer() {
       });
     });
   });
-  // 抽屉内删除（仅已取消任务显示）：替代原卡片 × 按钮
   $('#d-del')?.addEventListener('click', (e) => {
     const btn = e.currentTarget;
-    confirmDlg(`确定删除任务 #${t.id}？此操作不可恢复`, { okText: '删除', danger: true }).then((ok) => {
+    confirmDlg(`把任务 #${t.id} 移入回收站？之后可在回收站恢复。`, { okText: '移入回收站', danger: true }).then((ok) => {
       if (!ok) return;
       withLoading(btn, async () => {
         try {
           await api(`/api/tasks/${t.id}`, { method: 'DELETE' });
-          toast('任务已删除');
+          toast('任务已移入回收站');
           closeDrawer();
         } catch (err) {
           toast(err.message, 'error');
@@ -1557,6 +1908,7 @@ function renderDrawer() {
   const quickRun = (btn, mode) => {
     let eo = null;
     try { eo = JSON.parse(t.exec_opts || 'null'); } catch { /* 坏值忽略 */ }
+    eo = sanitizeExecOpts(eo);
     if (!eo?.agent) { openRunSheet(t.id); return; } // 兜底：记忆坏了走选择面板
     withLoading(btn, async () => {
       const body = { agent: eo.agent, mode };
@@ -1698,6 +2050,7 @@ function openSettings() {
   syncAgentToggles();
   renderPromptSettings();
   $('#notify-webhook').value = state.settings.notify_webhook || '';
+  $('#genispace-key').value = state.settings.genispace_key || '';
   $('#board').classList.add('hidden');
   $('#settings-page').classList.remove('hidden');
 }
@@ -1718,7 +2071,7 @@ function renderSettingsProjects() {
         <div class="sp-paths" title="${esc((p.paths || []).join('\n'))}">查找范围：${p.paths?.length ? esc(p.paths.join('，')) : '未配置'}</div>
       </div>
       <button class="btn ghost" data-edit-project="${p.id}">编辑</button>
-      <button class="btn ghost danger" data-del-project="${p.id}" title="删除项目（仅限没有未取消任务）">删除</button>
+      <button class="btn ghost danger" data-del-project="${p.id}" title="删除项目（仅限没有任何任务，含回收站）">删除</button>
     </div>`).join('') || '<div style="color:var(--text-dim)">暂无项目</div>';
 }
 
@@ -1729,17 +2082,18 @@ let runAgent = null; // 弹框里当前选中的执行工具（先选工具，�
 const QA_STATUSES = ['backlog', 'todo', 'blocked']; // 问答只允许这三个状态发起
 
 // 思考/权限档位的显示名（值来自 GET /api/agent-options；reasonix 模式名直接用原名）
-const EFFORT_LABELS = { low: '低', medium: '中', high: '高' };
+const EFFORT_LABELS = { low: '低', medium: '中', high: '高', xhigh: '极高' };
 const PERMISSION_LABELS = {
   'read-only': '只读',
   'workspace-write': '工作区可写',
   'danger-full-access': '完全开放',
+  'approve-for-me': '自动评审（工作区可写）',
   yolo: 'YOLO（跳过审批，无沙箱）',
   bypassPermissions: 'bypassPermissions（YOLO）',
 };
 // agent-options 接口不可用（如旧版服务进程）时的回退档位——server/runner.mjs 的 AGENT_OPTIONS 副本，改动时两处同步
 const AGENT_OPTIONS_FALLBACK = {
-  codex: { efforts: ['low', 'medium', 'high'], permissions: ['read-only', 'workspace-write', 'danger-full-access', 'yolo'], models: [], defaultModel: null },
+  codex: { efforts: ['low', 'medium', 'high', 'xhigh'], permissions: ['workspace-write', 'danger-full-access', 'approve-for-me', 'yolo'], models: [], defaultModel: null },
   kimi: { efforts: [], permissions: [], models: [], defaultModel: null },
   reasonix: { efforts: ['low', 'medium', 'high'], permissions: ['manual', 'ask', 'auto', 'acceptEdits', 'dontAsk', 'plan', 'bypassPermissions', 'yolo'], models: [], defaultModel: null },
   dsh: { efforts: [], permissions: ['read-only', 'workspace-write', 'danger-full-access', 'yolo'], models: [], defaultModel: null },
@@ -1750,6 +2104,18 @@ function fillSelect(sel, values, labels, defaultText) {
   sel.innerHTML = `<option value="">${esc(defaultText)}</option>`
     + values.map((v) => `<option value="${esc(v)}">${esc(labels[v] || v)}</option>`).join('');
   sel.value = values.includes(prev) ? prev : ''; // 之前的值在新清单里就保留，否则回默认
+}
+
+// 清洗按任务记忆的 exec_opts（tasks.exec_opts）：权限/思考档后续可能下线（如 codex read-only，只读沙箱
+// 无法写回看板、执行注定失败），旧记忆里的失效档位直接丢弃，回后端默认，而不是带着去发起再被 400 拒绝
+function sanitizeExecOpts(eo) {
+  if (!eo?.agent) return null;
+  const opts = state.agentOptions?.[eo.agent] || AGENT_OPTIONS_FALLBACK[eo.agent];
+  if (opts) {
+    if (eo.permission && !opts.permissions.includes(eo.permission)) delete eo.permission;
+    if (eo.effort && opts.efforts.length && !opts.efforts.includes(eo.effort)) delete eo.effort;
+  }
+  return eo;
 }
 
 // 选中执行工具：按钮高亮 + 按该工具的清单联动重建模型/思考/权限选项（kimi 思考/权限不生效则整行隐藏）
@@ -1886,6 +2252,14 @@ function quotaPctClass(pct) {
   return pct >= 95 ? 'bad' : pct >= 80 ? 'warn' : '';
 }
 
+// genispace 算力余额的大数格式化：96804 → 9.7万
+function fmtQuotaTokens(n) {
+  if (n == null || !Number.isFinite(n)) return null;
+  if (n >= 10000) return `${(n / 10000).toFixed(1)}万`;
+  if (n >= 1000) return `${(n / 1000).toFixed(1)}k`;
+  return String(Math.round(n));
+}
+
 function quotaPillSeg(pct) {
   if (pct == null) return '<span class="qp-bad">--</span>';
   const cls = quotaPctClass(pct);
@@ -1909,13 +2283,18 @@ function usageRow(label, used, limit, resetISO) {
 function renderQuota(data) {
   const d = data.deepseek || {};
   const k = data.kimi || {};
-  // 胶囊：💰 ¥余额 · 5H xx% · 7D yy%（移动端 CSS 压缩为 💰 44.59 · 46% · 33%）
+  const g = data.genispace || {};
+  // 胶囊：💰 ¥余额 · 5H xx% · 7D yy% · ⚡算力余额（移动端 CSS 压缩为 💰 44.59 · 46% · 33% · 9.7万）
   const parts = ['<span>💰</span>'];
   parts.push(d.ok ? `<span><span class="qp-yen">¥</span>${esc(d.balance)}</span>` : '<span class="qp-bad">--</span>');
   const wPct = k.ok && k.window && k.window.limit > 0 ? (k.window.used / k.window.limit) * 100 : null;
   const dPct = k.ok && k.weekly && k.weekly.limit > 0 ? (k.weekly.used / k.weekly.limit) * 100 : null;
   parts.push('<span class="qp-sep">·</span>', '<span class="qp-label">5H</span>' + quotaPillSeg(wPct));
   parts.push('<span class="qp-sep">·</span>', '<span class="qp-label">7D</span>' + quotaPillSeg(dPct));
+  const gTokens = g.ok ? fmtQuotaTokens(g.tokens) : null;
+  parts.push('<span class="qp-sep">·</span>', gTokens != null
+    ? `<span>⚡${esc(gTokens)}</span>`
+    : '<span class="qp-bad">--</span>');
   $('#quota-pill').innerHTML = parts.join('');
   // 浮层明细
   const cards = [];
@@ -1930,6 +2309,15 @@ function renderQuota(data) {
     cards.push(qpCard(`Kimi${k.plan ? ` · ${esc(k.plan.replace('LEVEL_', ''))}` : ''}`, rows.join('') || '<div class="qp-sub">无数据</div>'));
   } else {
     cards.push(qpCard('Kimi', `<div class="qp-err">${esc(k.error || '不可用')}</div>`));
+  }
+  if (g.ok) {
+    const rows = [];
+    if (g.tokens != null) rows.push(`<div class="qp-main">⚡ ${esc(fmtQuotaTokens(g.tokens))}</div><div class="qp-sub">算力余额 · ${esc(g.tokens.toLocaleString())} tokens</div>`);
+    if (g.tokens_used != null) rows.push(`<div class="qp-sub">累计用量 ${esc(g.tokens_used.toLocaleString())} tokens</div>`);
+    if (g.usage_total != null) rows.push(`<div class="qp-sub">累计用量 ${esc(g.usage_total)}</div>`);
+    cards.push(qpCard('Genispace · Codex', rows.join('') || '<div class="qp-sub">无数据</div>'));
+  } else {
+    cards.push(qpCard('Genispace · Codex', `<div class="qp-err">${esc(g.error || '不可用')}</div>`));
   }
   const updated = fmtClock(data.fetched_at);
   $('#quota-pop').innerHTML = cards.join('') +
@@ -2110,10 +2498,94 @@ function init() {
     if (e.key === 'Escape' && state.projectPanelOpen) setProjectPanel(false);
   });
   $('#settings-btn').onclick = openSettings;
+  // 交付文档：顶栏文档库、评论/任务文档卡共用一个阅读器；链接 hash 可跨设备打开同一版本
+  $('#documents-btn').onclick = openDocumentsLibrary;
+  $('#documents-close').onclick = closeDocumentsLibrary;
+  $('#documents-search').addEventListener('input', renderDocumentsLibrary);
+  $('#documents-project').addEventListener('change', renderDocumentsLibrary);
+  document.querySelectorAll('[data-doc-versions]').forEach((btn) => {
+    btn.onclick = () => {
+      state.documentVersionFilter = btn.dataset.docVersions;
+      document.querySelectorAll('[data-doc-versions]').forEach((b) => b.classList.toggle('active', b === btn));
+      renderDocumentsLibrary();
+    };
+  });
+  document.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-open-document]');
+    if (!btn) return;
+    e.preventDefault();
+    openDocument(Number(btn.dataset.openDocument), Number(btn.dataset.documentVersion) || undefined);
+  });
+  $('#document-close').onclick = closeDocument;
+  $('#document-version').onchange = (e) => openDocument(state.openDocument.id, Number(e.target.value));
+  $('#document-rendered').onclick = () => setDocumentReaderMode('rendered');
+  $('#document-raw').onclick = () => setDocumentReaderMode('raw');
+  $('#document-copy-link').onclick = () => {
+    const doc = state.openDocument;
+    if (!doc) return;
+    const html = doc.kind === 'html';
+    copyDocumentText(
+      html ? documentPreviewUrl(doc.id, doc.selected_version.version) : location.href,
+      html ? 'HTML 页面链接已复制' : '文档链接已复制',
+    );
+  };
+  $('#document-copy-path').onclick = () => copyDocumentText(state.openDocument.source_path, '源文件路径已复制');
+  $('#document-download').onclick = () => {
+    const doc = state.openDocument;
+    if (!doc) return;
+    const html = doc.kind === 'html';
+    const blob = new Blob([doc.content], { type: html ? 'text/html;charset=utf-8' : 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${doc.title.replace(/[\\/:*?"<>|]/g, '_')}.${html ? 'html' : 'md'}`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast(html ? 'HTML 页面已下载' : 'Markdown 文档已下载');
+  };
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (!$('#document-backdrop').classList.contains('hidden')) closeDocument();
+    else if (!$('#documents-backdrop').classList.contains('hidden')) closeDocumentsLibrary();
+    else if (!$('#trash-backdrop').classList.contains('hidden')) closeTrash();
+  });
+  window.addEventListener('hashchange', openDocumentFromHash);
   // 多选模式（合并融合）：顶栏 ☑ 开关；批量栏的合并/退出
   $('#select-btn').onclick = () => toggleSelectMode();
   $('#batch-exit').onclick = () => toggleSelectMode(false);
   $('#batch-merge').onclick = (e) => submitMerge(e.currentTarget);
+  $('#batch-trash').onclick = (e) => submitTrash(e.currentTarget);
+  $('#trash-btn').onclick = openTrash;
+  $('#trash-close').onclick = closeTrash;
+  $('#trash-search').addEventListener('input', renderTrash);
+  $('#trash-project').addEventListener('change', renderTrash);
+  $('#trash-status').addEventListener('change', renderTrash);
+  $('#trash-select-all').onclick = () => {
+    const rows = filteredTrash();
+    const allSelected = rows.length > 0 && rows.every((t) => state.trashSelected.has(t.id));
+    for (const t of rows) {
+      if (allSelected) state.trashSelected.delete(t.id);
+      else state.trashSelected.add(t.id);
+    }
+    renderTrash();
+  };
+  $('#trash-restore-selected').onclick = (e) => restoreTrash([...state.trashSelected], e.currentTarget);
+  $('#trash-purge-selected').onclick = (e) => purgeTrash([...state.trashSelected], e.currentTarget);
+  $('#trash-empty').onclick = (e) => purgeTrash([], e.currentTarget, { empty: true });
+  $('#trash-list').addEventListener('change', (e) => {
+    const checkbox = e.target.closest('[data-trash-select]');
+    if (!checkbox) return;
+    const id = Number(checkbox.dataset.trashSelect);
+    if (checkbox.checked) state.trashSelected.add(id);
+    else state.trashSelected.delete(id);
+    renderTrash();
+  });
+  $('#trash-list').addEventListener('click', (e) => {
+    const restore = e.target.closest('[data-trash-restore]');
+    const purge = e.target.closest('[data-trash-purge]');
+    if (restore) restoreTrash([Number(restore.dataset.trashRestore)], restore);
+    if (purge) purgeTrash([Number(purge.dataset.trashPurge)], purge);
+  });
   $('#settings-close').onclick = closeSettings;
   // 额度胶囊：顶栏常驻，hover/点按展开明细浮层，启动自动拉取 + 每 30 分钟静默刷新
   const quotaWrap = $('#quota-pill-wrap');
@@ -2235,6 +2707,19 @@ function init() {
       toast(err.message, 'error');
     }
   });
+  // Genispace API Key：留空 = 清除（恢复从 CC Switch 自动发现）
+  $('#genispace-save').onclick = (e) => withLoading(e.currentTarget, async () => {
+    try {
+      state.settings = await api('/api/settings', {
+        method: 'PATCH',
+        body: { genispace_key: $('#genispace-key').value.trim() || null },
+      });
+      toast('Genispace Key 已保存');
+      loadQuota(true); // 余额立即刷新
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
   $('#sp-new-project').onclick = () => openProjectForm();
   $('#settings-projects').onclick = (e) => {
     const btn = e.target.closest('[data-edit-project]');
@@ -2246,7 +2731,7 @@ function init() {
     const delBtn = e.target.closest('[data-del-project]');
     if (!delBtn) return;
     const p = state.projects.find((x) => x.id === Number(delBtn.dataset.delProject));
-    confirmDlg(`确定删除项目「${p?.name ?? delBtn.dataset.delProject}」？其下已取消的任务会一并删除，此操作不可恢复`, { okText: '删除', danger: true })
+    confirmDlg(`确定删除项目「${p?.name ?? delBtn.dataset.delProject}」？项目必须没有任何任务（含回收站），此操作不可恢复`, { okText: '删除', danger: true })
       .then((ok) => {
         if (!ok) return;
         withLoading(delBtn, async () => {
@@ -2365,7 +2850,10 @@ function init() {
   loadAgentOptions().catch(() => { state.agentOptions = null; /* 弹框回退到内置档位副本 */ });
   loadSettings()
     .catch(() => { /* 首次拉取失败用默认（全部启用） */ })
-    .then(() => loadProjects().catch((err) => toast(err.message, 'error')));
+    .then(async () => {
+      await loadProjects().catch((err) => toast(err.message, 'error'));
+      openDocumentFromHash();
+    });
   connectEvents();
 }
 

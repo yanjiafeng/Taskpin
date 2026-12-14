@@ -1,0 +1,69 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#f7edd8">
+  <title>HTML 交付预览 · Taskpin</title>
+  <style>
+    * { box-sizing: border-box; }
+    html, body { margin: 0; width: 100%; height: 100%; background: #f7edd8; }
+    body { font: 14px/1.6 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif; color: #4a3f30; }
+    #preview { display: block; width: 100%; height: 100%; border: 0; background: #fff; }
+    #status { position: fixed; inset: 0; display: grid; place-content: center; gap: 12px; padding: 28px; text-align: center; background: #f7edd8; }
+    #status[hidden] { display: none; }
+    #status strong { font-size: 18px; }
+    #message { max-width: 560px; color: #7a6a52; overflow-wrap: anywhere; }
+    #back { justify-self: center; color: #2b6a8f; }
+  </style>
+</head>
+<body>
+  <iframe id="preview" title="HTML 交付页面" sandbox="allow-scripts allow-modals allow-popups allow-downloads" referrerpolicy="no-referrer"></iframe>
+  <div id="status" role="status" aria-live="polite">
+    <strong id="heading">正在打开 HTML 页面…</strong>
+    <span id="message">正在读取看板中的不可变快照</span>
+    <a id="back" href="/" hidden>返回任务看板</a>
+  </div>
+  <script type="module">
+    import { htmlSrcdoc } from './html-preview.js';
+
+    const params = new URLSearchParams(location.search);
+    const id = Number(params.get('id'));
+    const version = Number(params.get('v')) || undefined;
+    const hashToken = location.hash.match(/[#&]token=([^&]+)/)?.[1];
+    if (hashToken) {
+      const token = decodeURIComponent(hashToken).trim();
+      if (token) localStorage.setItem('taskboard_token', token);
+      history.replaceState(null, '', `${location.pathname}${location.search}`);
+    }
+    const token = localStorage.getItem('taskboard_token') || '';
+    const status = document.querySelector('#status');
+    const frame = document.querySelector('#preview');
+
+    function fail(message) {
+      document.querySelector('#heading').textContent = 'HTML 页面暂时无法打开';
+      document.querySelector('#message').textContent = message;
+      document.querySelector('#back').hidden = false;
+    }
+
+    if (!Number.isInteger(id) || id < 1) {
+      fail('链接缺少有效的文档 ID。请回到任务详情，重新点击 HTML 卡片。');
+    } else {
+      const query = version ? `?version=${encodeURIComponent(version)}` : '';
+      try {
+        const res = await fetch(`/api/documents/${id}/preview${query}`, {
+          headers: token ? { authorization: `Bearer ${token}` } : {},
+        });
+        if (!res.ok) {
+          const data = await res.json().catch(() => null);
+          throw new Error(data?.error?.message || `请求失败（${res.status}）。请确认链接有效，或先在看板中输入访问 Token。`);
+        }
+        frame.addEventListener('load', () => { status.hidden = true; }, { once: true });
+        frame.srcdoc = htmlSrcdoc(await res.text());
+      } catch (err) {
+        fail(err.message);
+      }
+    }
+  </script>
+</body>
+</html>

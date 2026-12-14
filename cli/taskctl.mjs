@@ -4,11 +4,12 @@
 import {
   openDb, defaultDbPath, ensureDefaultProject,
   listProjects, createProject, updateProject, deleteProject, listTasks, getTaskWithComments,
-  createTask, claimTask, updateTask, addComment, saveAttachments, attachmentsDir, searchMemories,
+  createTask, claimTask, updateTask, addComment, trashTasks, restoreTasks, deleteTasks, saveAttachments, attachmentsDir, searchMemories,
+  registerDocument, listDocuments, documentsDir,
   mergeTasks, confirmMerge, cancelMerge, compactComments, DbError, ATTACHMENT_MIME_EXT,
 } from '../server/db.mjs';
 import { startServer } from '../server/index.mjs';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { extname, join } from 'node:path';
 
 const USAGE = `taskctl - task board CLI
@@ -20,10 +21,15 @@ commands:
   projects                               列出项目
   project-create --name N [--path P1,P2] [--main-dir D]  创建项目（路径可多个，逗号分隔；主目录默认 ~/项目名）
   project-update ID [--name N] [--path P1,P2] [--main-dir D]  修改项目（--path "" 清空路径，--main-dir "" 恢复默认）
-  project-delete ID                      删除项目（仅限没有未取消任务的项目，任务与评论一并删除）
+  project-delete ID                      删除项目（仅限没有任何任务，含回收站）
   list [--project ID] [--status S] [--all] [--pretty]
   show ID [--compact]                      任务详情 + 全部评论（--compact 续跑省 token：剔除 [runner] 评论、折叠早期评论）
   create --title T [--project ID] [--desc D] [--status S] [--priority low|normal|high]
+  delete ID [ID...]                        移入回收站（保留原状态，可恢复；进行中任务须先停止）
+  restore ID [ID...]                       从回收站恢复到原状态
+  purge ID [ID...]                         彻底删除回收站任务（不可恢复，项目记忆保留）
+  trash                                    列出回收站任务
+  empty-trash                              清空回收站（不可恢复）
   claim ID [--thread-id X]               原子认领：todo -> in_progress
   update ID --if-version N [--status S] [--title T] [--desc D] [--priority P] [--thread-id X] [--tags a,b,c]
   done ID --if-version N                 用户验收：in_review -> done（仅用户）
@@ -31,6 +37,8 @@ commands:
   merge-confirm ID                       第二步：确认生效——源任务 version 未变则全部置已取消并互链评论
   merge-cancel ID                        第二步：放弃——草案置已取消，源任务不受影响
   comment ID --body B [--author user|agent] [--image P]... [--file P]...   评论；--image/--file 可多次添加附件（图片 png/jpg/gif/webp，文件 pdf/doc/docx/xls/xlsx/ppt/pptx/md/txt/csv/zip）
+  doc add ID --path P [--title T]          登记任务 Markdown / HTML 交付产物（限项目主目录内；重复登记生成新版本；HTML 返回 preview_url）
+  doc list [ID] [--project ID]             列出交付产物（传任务 ID 只看该任务；否则可按项目筛选）
   memory search <关键词> [--project ID] [--limit N]   检索项目记忆（BM25 + 时间衰减；--project 不传则搜全部项目）
 
 env:
@@ -87,6 +95,15 @@ function fileToDataUrl(p) {
 function prettyTask(t) {
   const thread = t.thread_id ? ` thread:${t.thread_id}` : '';
   return `#${t.id} [${t.status}] (${t.priority}) v${t.version} ${t.title}${thread}`;
+}
+
+function purgeTaskRecords(db, dbPath, ids) {
+  const result = deleteTasks(db, ids);
+  for (const id of ids) {
+    rmSync(join(attachmentsDir(dbPath), String(id)), { recursive: true, force: true });
+    rmSync(join(documentsDir(dbPath), String(id)), { recursive: true, force: true });
+  }
+  return result;
 }
 
 function main() {
@@ -183,6 +200,32 @@ function main() {
       }));
       return;
     }
+    case 'delete': {
+      const ids = pos.map(Number);
+      out(trashTasks(db, ids));
+      return;
+    }
+    case 'restore': {
+      const ids = pos.map(Number);
+      out(restoreTasks(db, ids));
+      return;
+    }
+    case 'purge': {
+      const ids = pos.map(Number);
+      out(purgeTaskRecords(db, dbPath, ids));
+      return;
+    }
+    case 'trash': {
+      const rows = listTasks(db, { deletedOnly: true });
+      if (pretty) rows.forEach((t) => console.log(prettyTask(t)));
+      else out(rows);
+      return;
+    }
+    case 'empty-trash': {
+      const ids = listTasks(db, { deletedOnly: true }).map((t) => t.id);
+      out(ids.length ? purgeTaskRecords(db, dbPath, ids) : { deleted: 0 });
+      return;
+    }
     case 'claim': {
       const id = Number(need(pos[0], 'task id is required'));
       out(claimTask(db, id, { threadId: flags['thread-id'] ?? null }));
@@ -221,6 +264,24 @@ function main() {
       const id = Number(need(pos[0], 'task id is required'));
       out(cancelMerge(db, id));
       return;
+    }
+    case 'doc': {
+      const sub = pos[0];
+      if (sub === 'add') {
+        const id = Number(need(pos[1], 'task id is required'));
+        out(registerDocument(db, id, {
+          sourcePath: need(flags.path, '--path is required'),
+          title: flags.title,
+        }, documentsDir(dbPath)));
+        return;
+      }
+      if (sub === 'list') {
+        const taskId = pos[1] != null ? Number(pos[1]) : undefined;
+        const projectIds = flags.project != null ? [Number(flags.project)] : undefined;
+        out(listDocuments(db, { taskId, projectIds }));
+        return;
+      }
+      throw new DbError('VALIDATION', 'usage: taskctl doc add ID --path P [--title T] | doc list [ID] [--project ID]');
     }
     case 'memory': {
       const sub = pos[0];

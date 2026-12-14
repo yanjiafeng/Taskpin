@@ -7,9 +7,10 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
   openDb, ensureDefaultProject, listProjects, createProject, updateProject, resolveMainDir,
-  listTasks, getTask, getTaskWithComments, createTask, claimTask, updateTask, addComment, setTaskLastRun, setTaskUsage, setTaskExecOpts,
+  listTasks, getTask, getTaskWithComments, createTask, claimTask, updateTask, addComment, trashTasks, restoreTasks, deleteTasks, setTaskLastRun, setTaskUsage, setTaskExecOpts,
   normalizeTags, recentMemories, searchMemories, archiveProjectMemories,
   mergeTasks, confirmMerge, cancelMerge, compactComments, DbError, saveAttachments,
+  registerDocument, listDocuments, getDocumentContent,
 } from '../server/db.mjs';
 import { parseUsage } from '../server/runner.mjs';
 
@@ -112,6 +113,56 @@ test('状态机：待验收可回退到待办/待规划', () => {
   cur = updateTask(db, cur.id, { version: cur.version, status: 'in_review' });
   cur = updateTask(db, cur.id, { version: cur.version, status: 'backlog' });
   assert.equal(cur.status, 'backlog');
+});
+
+test('回收站：各非执行中状态可移入、恢复原状态、彻底删除且保留项目记忆', () => {
+  const db = freshDb();
+  const dir = mkdtempSync(join(tmpdir(), 'tb-trash-'));
+  try {
+    const p = ensureDefaultProject(db);
+    updateProject(db, p.id, { mainDir: dir });
+    const backlog = createTask(db, { projectId: p.id, title: '待规划', status: 'backlog' });
+    const todo = createTask(db, { projectId: p.id, title: '待办' });
+    let blocked = claimTask(db, createTask(db, { projectId: p.id, title: '阻塞' }).id);
+    blocked = updateTask(db, blocked.id, { version: blocked.version, status: 'blocked' });
+    let review = claimTask(db, createTask(db, { projectId: p.id, title: '待验收' }).id);
+    review = updateTask(db, review.id, { version: review.version, status: 'in_review' });
+    let done = claimTask(db, createTask(db, { projectId: p.id, title: '已完成' }).id);
+    done = updateTask(db, done.id, { version: done.version, status: 'in_review' });
+    done = updateTask(db, done.id, { version: done.version, status: 'done' }, { by: 'user' });
+    const canceled = createTask(db, { projectId: p.id, title: '已取消' });
+    updateTask(db, canceled.id, { version: canceled.version, status: 'canceled' });
+    const active = claimTask(db, createTask(db, { projectId: p.id, title: '进行中' }).id);
+    const cleanable = [backlog, todo, blocked, review, done, canceled];
+
+    assert.throws(() => trashTasks(db, [todo.id, active.id]), (e) => e.code === 'INVALID_TRANSITION');
+    assert.equal(getTask(db, todo.id).deleted_at, null); // 批量任一失败，整体回滚
+    assert.throws(() => deleteTasks(db, [todo.id]), (e) => e.code === 'INVALID_TRANSITION');
+
+    assert.deepEqual(trashTasks(db, cleanable.map((t) => t.id)), { trashed: cleanable.length });
+    assert.equal(listTasks(db).length, 1); // 只剩进行中
+    assert.deepEqual(listTasks(db, { deletedOnly: true }).map((t) => t.id).sort((a, b) => a - b), cleanable.map((t) => t.id));
+    for (const t of cleanable) assert.ok(getTask(db, t.id).deleted_at);
+    assert.equal(getTask(db, done.id).status, 'done');
+    assert.equal(getTask(db, blocked.id).status, 'blocked');
+    assert.throws(() => updateTask(db, todo.id, { version: 2, title: '禁止修改' }), (e) => e.code === 'TASK_DELETED');
+    assert.throws(() => addComment(db, todo.id, { body: '禁止评论' }), (e) => e.code === 'TASK_DELETED');
+    assert.throws(() => claimTask(db, todo.id), (e) => e.code === 'TASK_DELETED');
+
+    assert.deepEqual(restoreTasks(db, cleanable.map((t) => t.id)), { restored: cleanable.length });
+    assert.equal(getTask(db, review.id).status, 'in_review');
+    assert.equal(getTask(db, done.id).status, 'done');
+    assert.equal(listTasks(db).length, 7);
+    assert.equal(listTasks(db, { deletedOnly: true }).length, 0);
+
+    trashTasks(db, [done.id]);
+    assert.equal(recentMemories(db, p.id).length, 1);
+    assert.deepEqual(deleteTasks(db, [done.id]), { deleted: 1 });
+    assert.throws(() => getTask(db, done.id), (e) => e.code === 'NOT_FOUND');
+    assert.equal(recentMemories(db, p.id).length, 1); // 永久删除任务不清除项目记忆
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
 
 test('进入 done 必须由用户验收，验收后写结构化项目记忆', () => {
@@ -466,7 +517,10 @@ test('任务标签：tags 列默认 []，updateTask 写入/校验/清空', () =>
 });
 
 test('parseUsage：codex / reasonix / dsh 输出解析，kimi 与无用量输出返回 null', () => {
-  // codex：尾部 "tokens used\n10,850"
+  // codex --json：turn.completed 的 usage 字段（input + output）
+  const cxLine = '{"type":"turn.completed","usage":{"input_tokens":9734,"cached_input_tokens":4096,"output_tokens":2}}';
+  assert.deepEqual(parseUsage('codex', `噪音\n${cxLine}`), { input_tokens: 9734, output_tokens: 2, tokens: 9736 });
+  // codex 旧文本输出：尾部 "tokens used\n10,850"
   assert.deepEqual(parseUsage('codex', '好了\ntokens used\n10,850\n好了'), { tokens: 10850 });
   assert.equal(parseUsage('codex', '没有用量行'), null);
   // reasonix：结果 JSON 行的 usage 字段（input + output）
@@ -627,5 +681,99 @@ test('saveAttachments：图片/文件白名单、大小上限、原始文件名�
     assert.throws(() => saveAttachments(dir, 7, [{ name: 'b.pdf', data: `data:application/pdf;base64,${big}` }]), (e) => e.code === 'VALIDATION');
   } finally {
     rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+
+test('任务交付文档：项目内登记、快照版本、评论关联与路径边界', () => {
+  const mainDir = mkdtempSync(join(tmpdir(), 'tb-doc-main-'));
+  const snapshots = mkdtempSync(join(tmpdir(), 'tb-doc-store-'));
+  const db = freshDb();
+  try {
+    const project = ensureDefaultProject(db);
+    updateProject(db, project.id, { mainDir });
+    const task = createTask(db, { projectId: project.id, title: '文档任务' });
+    mkdirSync(join(mainDir, 'docs'));
+    const source = join(mainDir, 'docs', 'report.md');
+    writeFileSync(source, '# 第一版\n');
+
+    const v1 = registerDocument(db, task.id, { sourcePath: source, title: '调研报告' }, snapshots);
+    assert.equal(v1.latest_version, 1);
+    assert.equal(v1.title, '调研报告');
+    assert.equal(listDocuments(db, { taskId: task.id }).length, 1);
+    assert.equal(getTask(db, task.id).version, 1); // 文档登记不是任务字段编辑，不消耗乐观锁版本
+    const detail = getTaskWithComments(db, task.id);
+    assert.equal(detail.documents.length, 1);
+    assert.equal(detail.comments.at(-1).document_id, v1.id);
+    assert.equal(detail.comments.at(-1).author, 'agent');
+
+    writeFileSync(source, '# 第二版\n新增内容\n');
+    const v2 = registerDocument(db, task.id, { sourcePath: 'docs/report.md' }, snapshots);
+    assert.equal(v2.id, v1.id);
+    assert.equal(v2.latest_version, 2);
+    assert.equal(v2.title, '调研报告'); // 重复登记未传 title 时保留已有展示标题
+    assert.match(getTaskWithComments(db, task.id).comments.at(-1).body, /《调研报告》v2/);
+    assert.equal(getDocumentContent(db, snapshots, v1.id, 1).content, '# 第一版\n');
+    assert.equal(getDocumentContent(db, snapshots, v1.id, 2).content, '# 第二版\n新增内容\n');
+    assert.throws(() => getDocumentContent(db, snapshots, v1.id, 3), (e) => e.code === 'NOT_FOUND');
+
+    writeFileSync(join(mainDir, 'notes.txt'), 'not markdown');
+    assert.throws(() => registerDocument(db, task.id, { sourcePath: 'notes.txt' }, snapshots), (e) => e.code === 'VALIDATION');
+    const outside = `${mainDir}-outside.md`;
+    writeFileSync(outside, '# outside');
+    assert.throws(() => registerDocument(db, task.id, { sourcePath: outside }, snapshots), (e) => e.code === 'VALIDATION');
+    rmSync(outside, { force: true });
+    assert.equal(listDocuments(db, { projectIds: [project.id] }).length, 1);
+    assert.equal(listTasks(db)[0].document_count, 1);
+  } finally {
+    rmSync(mainDir, { recursive: true, force: true });
+    rmSync(snapshots, { recursive: true, force: true });
+  }
+});
+
+test('HTML 交付页面：登记后返回直链，快照扩展名与版本正确，旧版内容不变', () => {
+  const mainDir = mkdtempSync(join(tmpdir(), 'tb-html-main-'));
+  const snapshots = mkdtempSync(join(tmpdir(), 'tb-html-store-'));
+  const db = freshDb();
+  try {
+    const project = ensureDefaultProject(db);
+    updateProject(db, project.id, { mainDir });
+    const task = createTask(db, { projectId: project.id, title: 'HTML 产物任务' });
+    mkdirSync(join(mainDir, 'demos'));
+    const source = join(mainDir, 'demos', 'report.html');
+    writeFileSync(source, '<!doctype html><button>第一版</button>');
+
+    const v1 = registerDocument(db, task.id, { sourcePath: source, title: '交互报告' }, snapshots);
+    assert.equal(v1.kind, 'html');
+    assert.equal(v1.preview_url, `/html-preview.html?id=${v1.id}`);
+    assert.ok(existsSync(join(snapshots, String(task.id), String(v1.id), 'v1.html')));
+    assert.equal(getTask(db, task.id).version, 1);
+    const deliveryComment = getTaskWithComments(db, task.id).comments.at(-1).body;
+    assert.match(deliveryComment, /HTML 页面《交互报告》v1/);
+    assert.ok(deliveryComment.includes(`[打开 HTML 页面](/html-preview.html?id=${v1.id}&v=1)`));
+
+    writeFileSync(source, '<!doctype html><button>第二版</button>');
+    const v2 = registerDocument(db, task.id, { sourcePath: 'demos/report.html' }, snapshots);
+    assert.equal(v2.id, v1.id);
+    assert.equal(v2.latest_version, 2);
+    assert.equal(v2.title, '交互报告');
+    assert.equal(getDocumentContent(db, snapshots, v1.id, 1).content, '<!doctype html><button>第一版</button>');
+    assert.equal(getDocumentContent(db, snapshots, v1.id, 2).content, '<!doctype html><button>第二版</button>');
+    assert.ok(listDocuments(db, { taskId: task.id }).every((d) => d.kind === 'html' && d.preview_url));
+
+    const htm = join(mainDir, 'demos', 'legacy.htm');
+    writeFileSync(htm, '<p>htm 也可登记</p>');
+    const htmDoc = registerDocument(db, task.id, { sourcePath: htm }, snapshots);
+    assert.equal(htmDoc.kind, 'html');
+    assert.ok(existsSync(join(snapshots, String(task.id), String(htmDoc.id), 'v1.html')));
+    assert.equal(listTasks(db)[0].document_count, 2);
+
+    const outside = `${mainDir}-outside.html`;
+    writeFileSync(outside, '<p>outside</p>');
+    assert.throws(() => registerDocument(db, task.id, { sourcePath: outside }, snapshots), (e) => e.code === 'VALIDATION');
+    rmSync(outside, { force: true });
+  } finally {
+    rmSync(mainDir, { recursive: true, force: true });
+    rmSync(snapshots, { recursive: true, force: true });
   }
 });

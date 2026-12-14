@@ -1,9 +1,10 @@
-// 额度查询：DeepSeek（Reasonix）钱包余额 / Kimi 订阅用量 / Codex（OpenAI 兼容）计费。
+// 额度查询：DeepSeek（Reasonix）钱包余额 / Kimi 订阅用量 / Codex（OpenAI 兼容）计费 / Genispace（codex 上游中转平台）账户余额。
 // 全部是元数据/钱包接口，不消耗模型 token。凭证只在本机读取，结果不含任何密钥。
 // 结果缓存（默认 60s），前端展开额度区时调用。
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 
 // 从 .env 风格文件里取某个 KEY（容忍引号/注释）
 function readEnvValue(file, key) {
@@ -148,17 +149,76 @@ const safe = (fn) => async (ctx) => {
   try { return await fn(ctx); } catch (err) { return { ok: false, error: err.message }; }
 };
 
-export function createQuota({ fetchImpl = fetch, home = homedir(), cacheMs = 60_000 } = {}) {
-  const ctx = { home, fetchImpl };
-  const query = { deepseek: safe(qDeepseek), kimi: safe(qKimi), codex: safe(qCodex) };
+// Genispace（codex 的上游中转平台）账户余额。settings.genispace_key（设置页手动配置的平台 key）优先；
+// 否则从 CC Switch 自动发现：codex 的 config.toml 只指向 CC Switch 本机代理
+// （127.0.0.1:15721，bearer 为 PROXY_MANAGED 由代理注入真 key），真实 provider 配置存
+// ~/.cc-switch/cc-switch.db 的 providers 表（settings_config JSON：auth.OPENAI_API_KEY + config TOML 里的 base_url）。
+// 凭证是平台 API key（30-40 位字母数字）时：可直接作 Bearer 调 genispace 平台接口
+// GET https://api.genispace.cn/api/billing/account（实测返回 tokenBalance / totalTokensUsed）；
+// 网关 relay key（sk- 前缀）时回落到网关的 /v1/dashboard/billing/usage——但 subscription 对
+// UnlimitedQuota token 返回伪造的 100000000，只有累计用量可信，无法给出余额。
+function readCcSwitchGenispaceProvider(home) {
+  let db = null;
+  try {
+    db = new DatabaseSync(join(home, '.cc-switch', 'cc-switch.db'), { readOnly: true });
+    const rows = db.prepare("SELECT settings_config FROM providers WHERE app_type = 'codex'").all();
+    for (const row of rows) {
+      let cfg = null;
+      try { cfg = JSON.parse(row.settings_config); } catch { continue; }
+      const key = cfg?.auth?.OPENAI_API_KEY;
+      const baseUrl = (/base_url\s*=\s*"([^"]+)"/.exec(cfg?.config || '')?.[1] ?? '').replace(/\/+$/, '');
+      if (key && baseUrl.includes('genispace')) return { key, baseUrl };
+    }
+  } catch { /* 无 cc-switch.db 或读失败 */ } finally {
+    try { db?.close(); } catch { /* 忽略 */ }
+  }
+  return null;
+}
+
+async function qGenispace({ home, fetchImpl, getGenispaceKey }) {
+  const signal = AbortSignal.timeout(8000);
+  // settings.genispace_key 手动配置优先（不依赖 CC Switch 配置文件）
+  const storedKey = getGenispaceKey?.() || null;
+  if (storedKey) {
+    if (!/^[A-Za-z0-9]{30,40}$/.test(storedKey)) return { ok: false, error: 'settings.genispace_key 不是平台 API key 格式（30-40 位字母数字）' };
+    const res = await fetchImpl('https://api.genispace.cn/api/billing/account', { headers: { authorization: `Bearer ${storedKey}` }, signal });
+    if (!res.ok) return { ok: false, error: `genispace 账户接口 HTTP ${res.status}` };
+    const j = await res.json();
+    if (j?.success !== true || j.data?.tokenBalance == null) return { ok: false, error: 'genispace 账户接口返回异常' };
+    return { ok: true, tokens: Number(j.data.tokenBalance), tokens_used: Number(j.data.totalTokensUsed ?? 0) };
+  }
+  const p = readCcSwitchGenispaceProvider(home);
+  if (!p) return { ok: false, error: '未在 CC Switch 配置中找到 Genispace provider（~/.cc-switch/cc-switch.db）；也可在设置页手动配置 Genispace API Key' };
+  const headers = { authorization: `Bearer ${p.key}` };
+  // 平台 API key（30-40 位字母数字）：调平台账户接口
+  if (/^[A-Za-z0-9]{30,40}$/.test(p.key)) {
+    // 网关地址 https://models.genispace.cn/v1 → 平台接口 https://api.genispace.cn（缺 baseUrl 时用默认域名）
+    const apiBase = p.baseUrl ? p.baseUrl.replace(/^(https?:\/\/)models\./, '$1api.').replace(/\/v1$/, '') : 'https://api.genispace.cn';
+    const res = await fetchImpl(`${apiBase}/api/billing/account`, { headers, signal });
+    if (!res.ok) return { ok: false, error: `genispace 账户接口 HTTP ${res.status}` };
+    const j = await res.json();
+    if (j?.success !== true || j.data?.tokenBalance == null) return { ok: false, error: 'genispace 账户接口返回异常' };
+    return { ok: true, tokens: Number(j.data.tokenBalance), tokens_used: Number(j.data.totalTokensUsed ?? 0) };
+  }
+  // 网关 relay key：只有累计用量可信（subscription 对 UnlimitedQuota token 是伪造的 100000000）
+  const res = await fetchImpl(`${p.baseUrl}/dashboard/billing/usage`, { headers, signal });
+  if (!res.ok) return { ok: false, error: `genispace 网关用量接口 HTTP ${res.status}` };
+  const j = await res.json();
+  if (j?.total_usage == null) return { ok: false, error: 'genispace 网关用量接口返回异常' };
+  return { ok: true, tokens: null, tokens_used: null, usage_total: Number(j.total_usage) };
+}
+
+export function createQuota({ fetchImpl = fetch, home = homedir(), cacheMs = 60_000, getGenispaceKey = null } = {}) {
+  const ctx = { home, fetchImpl, getGenispaceKey };
+  const query = { deepseek: safe(qDeepseek), kimi: safe(qKimi), codex: safe(qCodex), genispace: safe(qGenispace) };
   let cache = null;
   let cacheAt = 0;
   async function get({ refresh = false } = {}) {
     if (!refresh && cache && Date.now() - cacheAt < cacheMs) return cache;
-    const [deepseek, kimi, codex] = await Promise.all([
-      query.deepseek(ctx), query.kimi(ctx), query.codex(ctx),
+    const [deepseek, kimi, codex, genispace] = await Promise.all([
+      query.deepseek(ctx), query.kimi(ctx), query.codex(ctx), query.genispace(ctx),
     ]);
-    cache = { fetched_at: new Date().toISOString(), deepseek, kimi, codex };
+    cache = { fetched_at: new Date().toISOString(), deepseek, kimi, codex, genispace };
     cacheAt = Date.now();
     return cache;
   }

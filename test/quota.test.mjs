@@ -138,3 +138,75 @@ test('kimi 无凭证文件 / 凭证损坏 / 缺 access_token 的报错保持原�
   assert.match(r3.kimi.error, /缺少 access_token/);
   rmSync(home2, { recursive: true, force: true });
 });
+
+// ---------- genispace（codex 上游中转平台）余额 ----------
+
+import { DatabaseSync } from 'node:sqlite';
+
+// 造一个带 Genispace provider 的假 CC Switch 配置库
+function makeCcSwitchHome({ key, baseUrl }) {
+  const home = mkdtempSync(join(tmpdir(), 'quota-test-'));
+  const dir = join(home, '.cc-switch');
+  mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(join(dir, 'cc-switch.db'));
+  db.exec('CREATE TABLE providers (id TEXT PRIMARY KEY, app_type TEXT NOT NULL, settings_config TEXT NOT NULL)');
+  db.prepare("INSERT INTO providers (id, app_type, settings_config) VALUES ('geni1', 'codex', ?)")
+    .run(JSON.stringify({ auth: { OPENAI_API_KEY: key }, config: `base_url = "${baseUrl}"` }));
+  db.close();
+  return home;
+}
+
+test('genispace：平台 API key 走 /api/billing/account，返回算力余额与累计用量', async () => {
+  const key = 'A'.repeat(32); // 平台 key 格式：30-40 位字母数字
+  const home = makeCcSwitchHome({ key, baseUrl: 'https://models.genispace.cn/v1' });
+  const fetchImpl = fakeFetch([
+    { url: 'https://api.genispace.cn/api/billing/account', json: { success: true, data: { tokenBalance: 96818, totalTokensUsed: 5374 } } },
+  ]);
+  const r = await createQuota({ home, fetchImpl }).get();
+  assert.equal(r.genispace.ok, true);
+  assert.equal(r.genispace.tokens, 96818);
+  assert.equal(r.genispace.tokens_used, 5374);
+  // 网关域名 models.genispace.cn 推导为平台域名 api.genispace.cn；凭证只进请求头
+  const call = fetchImpl.calls.find((c) => c.url.includes('genispace'));
+  assert.equal(call.url, 'https://api.genispace.cn/api/billing/account');
+  assert.equal(call.opts.headers.authorization, `Bearer ${key}`);
+  rmSync(home, { recursive: true, force: true });
+});
+
+test('genispace：网关 relay key 回落 /v1/dashboard/billing/usage（subscription 是伪造值，只信累计用量）', async () => {
+  const home = makeCcSwitchHome({ key: 'sk-relay', baseUrl: 'https://models.genispace.cn/v1' });
+  const fetchImpl = fakeFetch([
+    { url: 'https://models.genispace.cn/v1/dashboard/billing/usage', json: { object: 'list', total_usage: 506.7 } },
+  ]);
+  const r = await createQuota({ home, fetchImpl }).get();
+  assert.equal(r.genispace.ok, true);
+  assert.equal(r.genispace.tokens, null); // relay key 查不到余额
+  assert.equal(r.genispace.usage_total, 506.7);
+  rmSync(home, { recursive: true, force: true });
+});
+
+test('genispace：无 CC Switch 配置时报错，不发任何请求', async () => {
+  const home = mkdtempSync(join(tmpdir(), 'quota-test-'));
+  const fetchImpl = fakeFetch([]);
+  const r = await createQuota({ home, fetchImpl }).get();
+  assert.equal(r.genispace.ok, false);
+  assert.match(r.genispace.error, /CC Switch/);
+  assert.equal(fetchImpl.calls.length, 0);
+  rmSync(home, { recursive: true, force: true });
+});
+
+test('genispace：settings.genispace_key 手动配置优先于 CC Switch 自动发现', async () => {
+  const storedKey = 'B'.repeat(32);
+  const fetchImpl = fakeFetch([
+    { url: 'https://api.genispace.cn/api/billing/account', json: { success: true, data: { tokenBalance: 50000, totalTokensUsed: 100 } } },
+  ]);
+  const r = await createQuota({ home: mkdtempSync(join(tmpdir(), 'quota-test-')), fetchImpl, getGenispaceKey: () => storedKey }).get();
+  assert.equal(r.genispace.ok, true);
+  assert.equal(r.genispace.tokens, 50000);
+  const call = fetchImpl.calls.find((c) => c.url.includes('genispace'));
+  assert.equal(call.opts.headers.authorization, `Bearer ${storedKey}`);
+  // 手动 key 坏了时报错，不回落自动发现（避免配置错误静默绕过）
+  const bad = await createQuota({ home: mkdtempSync(join(tmpdir(), 'quota-test-')), fetchImpl: fakeFetch([]), getGenispaceKey: () => 'bad!' }).get();
+  assert.equal(bad.genispace.ok, false);
+  assert.match(bad.genispace.error, /格式/);
+});

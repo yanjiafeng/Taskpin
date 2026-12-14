@@ -1,22 +1,27 @@
 // API 测试：真实 HTTP 请求走完整流程。
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, existsSync, rmSync, writeFileSync, appendFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createApp } from '../server/index.mjs';
 
 let server;
 let base;
+let documentsRoot;
 
 before(async () => {
-  const app = createApp({ dbPath: ':memory:' });
+  documentsRoot = mkdtempSync(join(tmpdir(), 'tb-api-docs-'));
+  const app = createApp({ dbPath: ':memory:', documentsDir: documentsRoot });
   server = app.server;
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   base = `http://127.0.0.1:${server.address().port}`;
 });
 
-after(() => server.close());
+after(() => {
+  server.close();
+  rmSync(documentsRoot, { recursive: true, force: true });
+});
 
 async function req(method, path, body, headers = {}) {
   const res = await fetch(base + path, {
@@ -264,18 +269,19 @@ test('项目编辑与任务详情中的项目信息', async () => {
   assert.deepEqual(detail.data.project_paths, []);
 });
 
-test('删除项目：仅限没有未取消任务，任务与评论级联删除', async () => {
+test('删除项目：仅限没有任何任务（含回收站），任务与评论级联删除', async () => {
   const p = (await req('POST', '/api/projects', { name: '待删项目' })).data;
   const t = (await req('POST', '/api/tasks', { project_id: p.id, title: '占用任务' })).data;
   await req('POST', `/api/tasks/${t.id}/comments`, { author: 'user', body: '评论' });
 
-  // 有未取消任务 -> 422
   const busy = await req('DELETE', `/api/projects/${p.id}`);
   assert.equal(busy.status, 422);
   assert.equal(busy.data.error.code, 'INVALID_TRANSITION');
 
-  // 任务取消后可删；任务与评论级联删除
-  await req('PATCH', `/api/tasks/${t.id}`, { version: 1, status: 'canceled' });
+  // 回收站中的任务也仍占项目，彻底删除后才能删项目
+  await req('DELETE', `/api/tasks/${t.id}`);
+  assert.equal((await req('DELETE', `/api/projects/${p.id}`)).status, 422);
+  await req('DELETE', `/api/tasks/${t.id}/permanent`);
   const ok = await req('DELETE', `/api/projects/${p.id}`);
   assert.equal(ok.status, 200);
   const projects = await req('GET', '/api/projects');
@@ -313,12 +319,24 @@ test('settings：读取默认、局部更新、至少启用一个 Agent', async 
   assert.deepEqual(after.data.agents, ['kimi']);
   await req('PATCH', '/api/settings', { agents: ['codex', 'kimi', 'reasonix', 'dsh'] }); // 恢复默认
 
+  // genispace_key：平台 key 校验（30-40 位字母数字）+ 存取 + 清空恢复自动发现
+  const gk = await req('PATCH', '/api/settings', { genispace_key: 'A'.repeat(32) });
+  assert.equal(gk.status, 200);
+  assert.equal(gk.data.genispace_key, 'A'.repeat(32));
+  assert.equal((await req('GET', '/api/settings')).data.genispace_key, 'A'.repeat(32));
+  const badGk = await req('PATCH', '/api/settings', { genispace_key: 'bad-key!' });
+  assert.equal(badGk.status, 400);
+  const clearedGk = await req('PATCH', '/api/settings', { genispace_key: null });
+  assert.equal(clearedGk.status, 200);
+  assert.equal(clearedGk.data.genispace_key, null);
+
   // 执行 prompt 模板：内置默认值端点 + 覆盖/校验/恢复
   const defs = await req('GET', '/api/prompt-defaults');
   assert.ok(defs.data.new.includes('{{task_id}}') && defs.data.resume.includes('{{tctl}}'));
   // 开工确认铁律：开发类任务需用户明确说「开工」才动工（new/resume 模板都带）
   assert.ok(defs.data.new.includes('开工') && defs.data.resume.includes('开工'));
   assert.ok(defs.data.auto_claim.includes('taskctl list --status todo')); // 自动认领提示词
+  assert.ok(defs.data.auto_claim.includes('HTML') && defs.data.auto_claim.includes('preview_url'));
   const badTpl = await req('PATCH', '/api/settings', { prompt_new: '没有占位符的模板' });
   assert.equal(badTpl.status, 400);
   const okTpl = await req('PATCH', '/api/settings', { prompt_new: '自定义 {{task_id}} 用 {{tctl}} 完成' });
@@ -415,8 +433,8 @@ test('执行完成通知：进程退出后向配置的 webhook POST 文本消息
 test('agent-options：各 agent 的模型/思考/权限由后端下发（模型读各家 CLI 本地配置）', async () => {
   const r = await req('GET', '/api/agent-options');
   assert.equal(r.status, 200);
-  assert.deepEqual(r.data.codex.efforts, ['low', 'medium', 'high']);
-  assert.deepEqual(r.data.codex.permissions, ['read-only', 'workspace-write', 'danger-full-access', 'yolo']);
+  assert.deepEqual(r.data.codex.efforts, ['low', 'medium', 'high', 'xhigh']); // codex 多一个 xhigh（0.177 实测生效）
+  assert.deepEqual(r.data.codex.permissions, ['workspace-write', 'danger-full-access', 'approve-for-me', 'yolo']); // read-only 不可用：只读沙箱无法写回看板
   assert.deepEqual(r.data.kimi.efforts, []); // kimi 思考/权限不生效
   assert.deepEqual(r.data.kimi.permissions, []);
   assert.deepEqual(r.data.reasonix.efforts, ['low', 'medium', 'high']);
@@ -435,40 +453,99 @@ test('agent-options：各 agent 的模型/思考/权限由后端下发（模型�
   }
 });
 
-test('删除任务：仅已取消，单个与批量（事务）', async () => {
+test('回收站 API：任意非执行中状态移入、恢复、批量彻底删除与清空', async () => {
   const mk = async (title) => (await req('POST', '/api/tasks', { project_id: 1, title })).data;
   const t1 = await mk('待删1');
   const t2 = await mk('待删2');
-  const t3 = await mk('留着');
+  const t3 = await mk('待删3');
+  await req('POST', `/api/tasks/${t1.id}/comments`, { body: '回收站里保留这条评论' });
 
-  // 非已取消不可删 -> 422
-  const notCanceled = await req('DELETE', `/api/tasks/${t1.id}`);
-  assert.equal(notCanceled.status, 422);
-  assert.equal(notCanceled.data.error.code, 'INVALID_TRANSITION');
-
-  // 取消后可删（评论级联删除）
-  await req('POST', `/api/tasks/${t1.id}/comments`, { body: '一条评论' });
-  await req('PATCH', `/api/tasks/${t1.id}`, { version: 1, status: 'canceled' });
   const del = await req('DELETE', `/api/tasks/${t1.id}`);
   assert.equal(del.status, 200);
-  assert.equal(del.data.deleted, 1);
+  assert.equal(del.data.trashed, 1);
+  const trashedDetail = await req('GET', `/api/tasks/${t1.id}`);
+  assert.equal(trashedDetail.status, 200);
+  assert.equal(trashedDetail.data.status, 'todo');
+  assert.ok(trashedDetail.data.deleted_at);
+  assert.equal(trashedDetail.data.comments.at(-1).body, '回收站里保留这条评论');
+  assert.ok(!(await req('GET', '/api/tasks')).data.some((t) => t.id === t1.id));
+  assert.ok((await req('GET', '/api/tasks/trash')).data.some((t) => t.id === t1.id));
+
+  const locked = await req('PATCH', `/api/tasks/${t1.id}`, { version: trashedDetail.data.version, title: '禁止修改' });
+  assert.equal(locked.status, 409);
+  assert.equal(locked.data.error.code, 'TASK_DELETED');
+  assert.equal((await req('DELETE', `/api/tasks/${t1.id}/permanent`)).status, 200);
   assert.equal((await req('GET', `/api/tasks/${t1.id}`)).status, 404);
 
-  // 批量里混着非已取消 -> 整体 422，事务回滚
-  await req('PATCH', `/api/tasks/${t2.id}`, { version: 1, status: 'canceled' });
-  const mixed = await req('POST', '/api/tasks/batch-delete', { ids: [t2.id, t3.id] });
-  assert.equal(mixed.status, 422);
-  assert.equal((await req('GET', `/api/tasks/${t2.id}`)).status, 200); // t2 未被误删
+  const restoredFirst = await req('DELETE', `/api/tasks/${t2.id}`);
+  assert.equal(restoredFirst.data.trashed, 1);
+  const restored = await req('POST', `/api/tasks/${t2.id}/restore`);
+  assert.equal(restored.status, 200);
+  assert.equal(restored.data.restored, 1);
+  assert.equal((await req('GET', `/api/tasks/${t2.id}`)).data.status, 'todo');
+  assert.equal((await req('DELETE', `/api/tasks/${t2.id}/permanent`)).status, 422); // 正常任务不能绕过回收站硬删
+
+  const batch = await req('POST', '/api/tasks/batch-delete', { ids: [t2.id, t3.id] });
+  assert.equal(batch.data.trashed, 2);
+  const batchRestore = await req('POST', '/api/tasks/batch-restore', { ids: [t2.id, t3.id] });
+  assert.equal(batchRestore.data.restored, 2);
+  await req('POST', '/api/tasks/batch-delete', { ids: [t2.id, t3.id] });
+  const purged = await req('POST', '/api/tasks/batch-purge', { ids: [t2.id] });
+  assert.equal(purged.data.deleted, 1);
+  assert.equal((await req('GET', `/api/tasks/${t2.id}`)).status, 404);
+  assert.equal((await req('GET', `/api/tasks/${t3.id}`)).status, 200);
   const bad = await req('POST', '/api/tasks/batch-delete', { ids: [] });
   assert.equal(bad.status, 400);
 
-  // 全部已取消 -> 批量删除成功
   const t4 = await mk('待删4');
-  await req('PATCH', `/api/tasks/${t4.id}`, { version: 1, status: 'canceled' });
-  const batch = await req('POST', '/api/tasks/batch-delete', { ids: [t2.id, t4.id] });
-  assert.equal(batch.data.deleted, 2);
-  assert.equal((await req('GET', `/api/tasks/${t2.id}`)).status, 404);
-  assert.equal((await req('GET', `/api/tasks/${t3.id}`)).status, 200); // t3 不受影响
+  const t5 = await mk('待删5');
+  await req('POST', '/api/tasks/batch-delete', { ids: [t4.id, t5.id] });
+  const empty = await req('POST', '/api/tasks/trash-empty');
+  assert.equal(empty.data.deleted, 3); // t3、t4、t5
+  assert.deepEqual((await req('GET', '/api/tasks/trash')).data, []);
+  assert.deepEqual((await req('POST', '/api/tasks/trash-empty')).data, { deleted: 0 });
+});
+
+test('彻底删除：回收站保留附件与文档快照，永久删除后清理文件', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'tb-purge-files-'));
+  const attachmentsRoot = join(root, 'attachments');
+  const docsRoot = join(root, 'documents');
+  const app = createApp({ dbPath: join(root, 'taskboard.sqlite'), attachmentsDir: attachmentsRoot, documentsDir: docsRoot });
+  const srv = app.server;
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const b = `http://127.0.0.1:${srv.address().port}`;
+  const rq = async (method, path, body) => {
+    const res = await fetch(b + path, {
+      method,
+      headers: body ? { 'content-type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, data: await res.json().catch(() => null) };
+  };
+  try {
+    await rq('PATCH', '/api/projects/1', { main_dir: root });
+    const task = (await rq('POST', '/api/tasks', { project_id: 1, title: '清理快照与附件' })).data;
+    writeFileSync(join(root, 'delivery.md'), '# 交付\n');
+    const doc = (await rq('POST', `/api/tasks/${task.id}/documents`, { path: join(root, 'delivery.md') })).data;
+    await rq('POST', `/api/tasks/${task.id}/comments`, {
+      body: '附图',
+      images: [{ name: 'pixel.png', data: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }],
+    });
+    const snapshotDir = join(docsRoot, String(task.id));
+    const attachmentDir = join(attachmentsRoot, String(task.id));
+    assert.ok(existsSync(join(snapshotDir, String(doc.id), 'v1.md')));
+    assert.ok(existsSync(attachmentDir));
+
+    await rq('DELETE', `/api/tasks/${task.id}`);
+    assert.ok(existsSync(snapshotDir));
+    assert.ok(existsSync(attachmentDir));
+    await rq('DELETE', `/api/tasks/${task.id}/permanent`);
+    assert.ok(!existsSync(snapshotDir));
+    assert.ok(!existsSync(attachmentDir));
+  } finally {
+    srv.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test('execute：启动、查重、停止、退出写评论', async () => {
@@ -514,6 +591,11 @@ test('execute：启动、查重、停止、退出写评论', async () => {
     const bad = await rq('POST', `/api/tasks/${tid}/execute`, { agent: 'gpt' });
     assert.equal(bad.status, 400);
 
+    // codex read-only 沙箱无法写回看板 -> 400 拒绝（在认领/流转前拦截，不留残留）
+    const ro = await rq('POST', `/api/tasks/${tid}/execute`, { agent: 'codex', permission: 'read-only' });
+    assert.equal(ro.status, 400);
+    assert.equal(ro.data.error.code, 'VALIDATION');
+
     // 启动 codex -> 202，默认工作区可写沙箱
     const started = await rq('POST', `/api/tasks/${tid}/execute`, { agent: 'codex' });
     assert.equal(started.status, 202);
@@ -528,10 +610,16 @@ test('execute：启动、查重、停止、退出写评论', async () => {
     assert.ok(prompt0.includes('.taskpin/TASKBOARD_RULES.md'));
     assert.ok(prompt0.includes('项目记忆'));
     assert.ok(prompt0.includes('memory search'));
+    assert.ok(prompt0.includes('HTML') && prompt0.includes('preview_url')); // HTML 产物必须登记并附直链
 
     // 执行即流转：任务自动进「进行中」（自动认领），卡片位置反映后台执行
     const afterExec = await rq('GET', `/api/tasks/${tid}`);
     assert.equal(afterExec.data.status, 'in_progress');
+
+    // 活跃执行不能移入回收站（包括状态尚未流转时也不能靠状态绕过）
+    const deleteRunning = await rq('DELETE', `/api/tasks/${tid}`);
+    assert.equal(deleteRunning.status, 409);
+    assert.equal(deleteRunning.data.error.code, 'RUN_IN_PROGRESS');
 
     // runs 列表 + 重复启动 -> 409
     const runs = await rq('GET', '/api/runs');
@@ -565,11 +653,11 @@ test('execute：启动、查重、停止、退出写评论', async () => {
     assert.equal(stopAgain.status, 404);
 
     // 指定模型/思考/权限参数（codex）
-    await rq('POST', `/api/tasks/${tid}/execute`, { agent: 'codex', model: 'gpt-x', effort: 'high', permission: 'read-only' });
+    await rq('POST', `/api/tasks/${tid}/execute`, { agent: 'codex', model: 'gpt-x', effort: 'high', permission: 'danger-full-access' });
     const cargs = procs[2].args;
     assert.ok(cargs.includes('-m') && cargs.includes('gpt-x'));
     assert.ok(cargs.includes('model_reasoning_effort=high'));
-    assert.equal(cargs[cargs.indexOf('-s') + 1], 'read-only');
+    assert.equal(cargs[cargs.indexOf('-s') + 1], 'danger-full-access');
     procs[2].proc.emit('exit', 0);
 
     // 按任务记忆本次执行选项：exec_opts 落库（执行弹框回填 + 卡片展示）
@@ -578,7 +666,7 @@ test('execute：启动、查重、停止、退出写评论', async () => {
     assert.equal(execOpts.agent, 'codex');
     assert.equal(execOpts.model, 'gpt-x');
     assert.equal(execOpts.effort, 'high');
-    assert.equal(execOpts.permission, 'read-only');
+    assert.equal(execOpts.permission, 'danger-full-access');
 
     // kimi：此版本 -p 不能与 --auto/-y 组合，固定为 kimi -p（permission 仅 codex 生效）
     await rq('POST', `/api/tasks/${tid}/execute`, { agent: 'kimi', permission: 'yolo' });
@@ -586,12 +674,12 @@ test('execute：启动、查重、停止、退出写评论', async () => {
     assert.ok(!procs[3].args.includes('--auto') && !procs[3].args.includes('-y'));
     procs[3].proc.emit('exit', 0);
 
-    // 会话续跑：捕获 codex session id 存库，非 todo 状态再执行时用 resume 恢复原会话
+    // 会话续跑：捕获 codex 会话 id 存库（--json 事件流首行 thread.started），非 todo 状态再执行时用 resume 恢复原会话
     const t3 = await rq('POST', '/api/tasks', { project_id: 1, title: '续跑任务' });
     const t3id = t3.data.id;
     const sid = '019fcf7b-f714-7aa1-b271-d4925b680615';
     await rq('POST', `/api/tasks/${t3id}/execute`, { agent: 'codex' });
-    procs[4].proc.stdout.emit('data', Buffer.from(`OpenAI Codex\nsession id: ${sid}\n`));
+    procs[4].proc.stdout.emit('data', Buffer.from(`{"type":"thread.started","thread_id":"${sid}"}\n`));
     procs[4].proc.emit('exit', 0);
     const afterCap = await rq('GET', `/api/tasks/${t3id}`);
     assert.equal(afterCap.data.thread_id, `codex:${sid}`); // thread_id 带 agent 前缀
@@ -787,6 +875,27 @@ test('execute：启动、查重、停止、退出写评论', async () => {
     const stoppedDetail = await rq('GET', `/api/tasks/${stoppedId}`);
     assert.equal(stoppedDetail.data.thread_id, `kimi:${stoppedSid}`);
     assert.notEqual(stoppedDetail.data.thread_id, `kimi:${otherTaskSid}`);
+
+    // approve-for-me：codex 自动评审档（内部 workspace-write 沙箱，可与 --add-dir 组合）；xhigh 思考档经 -c 下发并记忆
+    await rq('POST', `/api/tasks/${tid}/execute`, { agent: 'codex', permission: 'approve-for-me', effort: 'xhigh' });
+    const aargs = procs[19].args;
+    assert.ok(aargs.includes('--approve-for-me'));
+    assert.ok(!aargs.includes('-s') && !aargs.includes('--dangerously-bypass-approvals-and-sandbox'));
+    assert.ok(aargs.includes('--add-dir'));
+    assert.ok(aargs.includes('model_reasoning_effort=xhigh'));
+    procs[19].proc.emit('exit', 0);
+    const afmOpts = JSON.parse((await rq('GET', `/api/tasks/${tid}`)).data.exec_opts);
+    assert.equal(afmOpts.permission, 'approve-for-me');
+    assert.equal(afmOpts.effort, 'xhigh');
+
+    // 问答不进入 in_progress，但活跃 run 同样阻止移入回收站
+    const qaTask = await rq('POST', '/api/tasks', { project_id: 1, title: '问答执行中不可删除' });
+    await rq('POST', `/api/tasks/${qaTask.data.id}/execute`, { agent: 'kimi', mode: 'qa' });
+    assert.equal((await rq('GET', `/api/tasks/${qaTask.data.id}`)).data.status, 'todo');
+    const qaDelete = await rq('DELETE', `/api/tasks/${qaTask.data.id}`);
+    assert.equal(qaDelete.status, 409);
+    assert.equal(qaDelete.data.error.code, 'RUN_IN_PROGRESS');
+    procs.at(-1).proc.emit('exit', 0);
   } finally {
     srv.close();
   }
@@ -1169,7 +1278,7 @@ test('执行异常退出标记（last_run）与实时输出接口', async () => 
 });
 
 
-test('quota 端点：返回三家额度结构', async () => {
+test('quota 端点：返回各家额度结构', async () => {
   const stubQuota = {
     calls: [],
     async get(opts = {}) {
@@ -1179,6 +1288,7 @@ test('quota 端点：返回三家额度结构', async () => {
         deepseek: { ok: true, balance: '18.08', currency: 'CNY' },
         kimi: { ok: true, weekly: { limit: 100, used: 82, remaining: 18 } },
         codex: { ok: false, error: 'provider 未提供标准余额接口' },
+        genispace: { ok: true, tokens: 96818, tokens_used: 5374 },
       };
     },
   };
@@ -1193,6 +1303,7 @@ test('quota 端点：返回三家额度结构', async () => {
     assert.equal(data.deepseek.balance, '18.08');
     assert.equal(data.kimi.weekly.remaining, 18);
     assert.equal(data.codex.ok, false);
+    assert.equal(data.genispace.tokens, 96818);
     // ?refresh=1 透传强制刷新
     await fetch(`${b}/api/quota?refresh=1`);
     assert.deepEqual(stubQuota.calls[1], { refresh: true });
@@ -1647,5 +1758,113 @@ test('execute：kimi 上下文压缩护栏——警告阈值写评论、停止�
     rmSync(kimiHome, { recursive: true, force: true });
   } finally {
     srv.close();
+  }
+});
+
+
+test('交付文档 API：登记快照、版本读取、任务关联、全局列表与安全校验', async () => {
+  const mainDir = mkdtempSync(join(tmpdir(), 'tb-api-doc-main-'));
+  try {
+    const created = await req('POST', '/api/tasks', { project_id: 1, title: 'API 文档任务' });
+    const task = created.data;
+    await req('PATCH', '/api/projects/1', { main_dir: mainDir });
+    mkdirSync(join(mainDir, 'docs'));
+    const source = join(mainDir, 'docs', 'api-report.md');
+    writeFileSync(source, '# API 第一版\n');
+
+    const first = await req('POST', `/api/tasks/${task.id}/documents`, { path: source, title: 'API 调研报告' });
+    assert.equal(first.status, 201);
+    assert.equal(first.data.latest_version, 1);
+    assert.ok(first.data.comment_id);
+
+    writeFileSync(source, '# API 第二版\n');
+    const second = await req('POST', `/api/tasks/${task.id}/documents`, { path: 'docs/api-report.md' });
+    assert.equal(second.status, 201);
+    assert.equal(second.data.id, first.data.id);
+    assert.equal(second.data.latest_version, 2);
+    assert.equal(second.data.title, 'API 调研报告');
+
+    const latest = await req('GET', `/api/documents/${first.data.id}`);
+    assert.equal(latest.status, 200);
+    assert.equal(latest.data.selected_version.version, 2);
+    assert.equal(latest.data.content, '# API 第二版\n');
+    const old = await req('GET', `/api/documents/${first.data.id}?version=1`);
+    assert.equal(old.data.content, '# API 第一版\n');
+    assert.equal((await req('GET', `/api/documents/${first.data.id}?version=99`)).status, 404);
+
+    const detail = await req('GET', `/api/tasks/${task.id}`);
+    assert.equal(detail.data.documents.length, 1);
+    assert.equal(detail.data.comments.filter((c) => c.document_id === first.data.id).length, 2);
+    const tasks = await req('GET', '/api/tasks');
+    assert.equal(tasks.data.find((t) => t.id === task.id).document_count, 1);
+    const library = await req('GET', '/api/documents?project_id=1');
+    assert.ok(library.data.some((d) => d.id === first.data.id && d.versions.length === 2));
+
+    const outside = `${mainDir}-outside.md`;
+    writeFileSync(outside, '# outside');
+    const forbidden = await req('POST', `/api/tasks/${task.id}/documents`, { path: outside });
+    assert.equal(forbidden.status, 400);
+    rmSync(outside, { force: true });
+    writeFileSync(join(mainDir, 'plain.txt'), 'text');
+    const wrongType = await req('POST', `/api/tasks/${task.id}/documents`, { path: 'plain.txt' });
+    assert.equal(wrongType.status, 400);
+  } finally {
+    rmSync(mainDir, { recursive: true, force: true });
+  }
+});
+
+
+test('HTML 交付页面 API：直链外壳、不可变版本、原始快照与安全响应头', async () => {
+  const mainDir = mkdtempSync(join(tmpdir(), 'tb-api-html-main-'));
+  try {
+    await req('PATCH', '/api/projects/1', { main_dir: mainDir });
+    const task = (await req('POST', '/api/tasks', { project_id: 1, title: 'HTML API 任务' })).data;
+    mkdirSync(join(mainDir, 'demos'));
+    const source = join(mainDir, 'demos', 'interactive.html');
+    const firstHtml = '<!doctype html><html><body><button id="go">第一版</button><script>document.querySelector("#go").onclick=()=>document.body.dataset.clicked="1"</script></body></html>';
+    writeFileSync(source, firstHtml);
+
+    const first = await req('POST', `/api/tasks/${task.id}/documents`, { path: source, title: '交互报告' });
+    assert.equal(first.status, 201);
+    assert.equal(first.data.kind, 'html');
+    assert.equal(first.data.preview_url, `/html-preview.html?id=${first.data.id}`);
+    const detail = await req('GET', `/api/tasks/${task.id}`);
+    assert.ok(detail.data.comments.at(-1).body.includes(`[打开 HTML 页面](/html-preview.html?id=${first.data.id}&v=1)`));
+
+    // 用户拿到的是独立预览外壳；HTML 原始快照带沙箱 CSP，脚本可用但无同源权限
+    const shell = await fetch(`${base}${first.data.preview_url}`);
+    assert.equal(shell.status, 200);
+    assert.match(await shell.text(), /sandbox="allow-scripts allow-modals allow-popups allow-downloads"/);
+    assert.match(shell.headers.get('content-type') || '', /text\/html/);
+    const raw = await fetch(`${base}/api/documents/${first.data.id}/preview`);
+    assert.equal(raw.status, 200);
+    assert.match(raw.headers.get('content-type') || '', /text\/html/);
+    assert.equal(await raw.text(), firstHtml);
+    const csp = raw.headers.get('content-security-policy') || '';
+    assert.ok(csp.includes('sandbox allow-scripts'));
+    assert.ok(!csp.includes('allow-same-origin'));
+    assert.ok(csp.includes("connect-src 'none'"));
+    assert.equal(raw.headers.get('x-content-type-options'), 'nosniff');
+
+    // 重登记后默认链接到新版；带 version 的旧链接仍读旧快照
+    writeFileSync(source, '<!doctype html><p>第二版</p>');
+    const second = await req('POST', `/api/tasks/${task.id}/documents`, { path: 'demos/interactive.html' });
+    assert.equal(second.data.latest_version, 2);
+    const latest = await fetch(`${base}/api/documents/${first.data.id}/preview`);
+    assert.equal(await latest.text(), '<!doctype html><p>第二版</p>');
+    const old = await fetch(`${base}/api/documents/${first.data.id}/preview?version=1`);
+    assert.equal(await old.text(), firstHtml);
+    assert.equal((await fetch(`${base}/api/documents/${first.data.id}/preview?version=99`)).status, 404);
+
+    // Markdown 不能误走 HTML 原始预览；全局库保留类型与直链字段
+    writeFileSync(join(mainDir, 'note.md'), '# 普通文档');
+    const markdown = await req('POST', `/api/tasks/${task.id}/documents`, { path: 'note.md' });
+    assert.equal(markdown.data.kind, 'markdown');
+    assert.equal(markdown.data.preview_url, null);
+    assert.equal((await fetch(`${base}/api/documents/${markdown.data.id}/preview`)).status, 400);
+    const library = await req('GET', '/api/documents?project_id=1');
+    assert.ok(library.data.some((d) => d.id === first.data.id && d.kind === 'html' && d.preview_url));
+  } finally {
+    rmSync(mainDir, { recursive: true, force: true });
   }
 });

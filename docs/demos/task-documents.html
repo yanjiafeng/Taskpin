@@ -1,0 +1,504 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>任务文档中心 · Taskpin 交互 Demo</title>
+<style>
+  :root {
+    --cork: #c89866; --wood: #7d5c3a; --wood2: #6b4c2e; --cream: #f7edd8;
+    --ink: #4a3f30; --ink2: #7a6a52; --ink3: #9a8a70;
+    --paper: #fbf3df; --paper2: #fffaf0; --paper-line: rgba(122,84,50,.07);
+    --paper-edge: rgba(122,84,50,.4); --paper-field: rgba(255,255,255,.64);
+    --pin: #d93a2b; --pin-hi: #ff6b5b; --pin-dark: #b02a1e;
+    --blue: #2b6a8f; --green: #3d7a4f; --amber: #e8a33d;
+    --hand: "Marker Felt", "Chalkboard SE", "Comic Sans MS", cursive;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    --backdrop: rgba(45,29,14,.52);
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  body {
+    min-height: 100vh; padding: 18px 22px 24px; color: var(--ink); font-size: 14px;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", sans-serif;
+    background-color: var(--cork);
+    background-image: radial-gradient(circle at 25% 15%,rgba(255,236,200,.14),transparent 55%),
+      radial-gradient(rgba(122,84,50,.16) 1.2px,transparent 1.5px),
+      repeating-linear-gradient(0deg,rgba(120,80,45,.05) 0 2px,transparent 2px 9px);
+    background-size: auto,26px 26px,auto;
+  }
+  button, input, select { font: inherit; }
+  button { cursor: pointer; touch-action: manipulation; }
+  button:focus-visible, input:focus-visible, select:focus-visible, a:focus-visible {
+    outline: 2px solid var(--pin); outline-offset: 2px;
+  }
+  .hidden { display: none !important; }
+  .icon { width: 17px; height: 17px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round; flex: none; }
+  .demo-head { max-width: 1440px; margin: 0 auto 14px; display: flex; align-items: center; gap: 14px; color: #533b20; }
+  .demo-head h1 { color: var(--cream); font-size: 20px; text-shadow: 0 1px 2px rgba(0,0,0,.28); white-space: nowrap; }
+  .demo-head p { font-size: 12.5px; line-height: 1.6; flex: 1; }
+  .demo-actions { display: flex; gap: 7px; flex: none; }
+  .demo-actions button { border: 1px solid rgba(83,59,32,.45); color: #533b20; background: rgba(255,243,223,.46); border-radius: 3px; padding: 6px 10px; }
+  .demo-actions button:hover { background: var(--paper); }
+  .app-shell { max-width: 1440px; height: calc(100vh - 100px); min-height: 650px; margin: auto; position: relative; overflow: hidden; border: 2px solid rgba(71,47,23,.58); border-radius: 8px; box-shadow: 0 14px 36px rgba(63,39,16,.28); background-color: var(--cork); background-image: radial-gradient(rgba(122,84,50,.16) 1.2px,transparent 1.5px); background-size: 26px 26px; }
+  .topbar { height: 52px; display: flex; align-items: center; gap: 10px; padding: 0 14px; color: var(--cream); background: linear-gradient(var(--wood),var(--wood2)); border-bottom: 2px solid rgba(60,40,20,.35); box-shadow: 0 2px 6px rgba(60,40,20,.3); position: relative; z-index: 5; }
+  .brand { display: flex; align-items: center; gap: 8px; font-weight: 700; font-size: 15px; white-space: nowrap; }
+  .pin { width: 17px; height: 17px; border-radius: 50%; background: radial-gradient(circle at 35% 28%,var(--pin-hi),var(--pin) 55%,var(--pin-dark)); box-shadow: 0 1px 2px rgba(0,0,0,.4); }
+  .project-btn, .top-btn { border: 1px solid rgba(247,237,216,.3); background: rgba(0,0,0,.13); color: var(--cream); border-radius: 4px; height: 32px; padding: 0 9px; }
+  .project-btn { max-width: 160px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .top-spacer { flex: 1; }
+  .top-btn { display: inline-flex; align-items: center; gap: 6px; }
+  .top-btn:hover { background: rgba(255,255,255,.14); }
+  .top-btn .count { min-width: 18px; height: 18px; padding: 0 5px; border-radius: 999px; display: inline-flex; align-items: center; justify-content: center; background: var(--note-yellow,#fff3a0); color: var(--ink); font: 700 10px var(--mono); }
+  .quota { font-size: 11px; padding: 5px 9px; border: 1px solid rgba(247,237,216,.28); border-radius: 999px; white-space: nowrap; }
+  .board { display: grid; grid-template-columns: repeat(6,minmax(185px,1fr)); gap: 12px; padding: 18px; overflow-x: auto; }
+  .col-title { display: inline-block; padding: 4px 15px; background: rgba(247,237,216,.78); box-shadow: 0 1px 3px rgba(60,40,20,.2); transform: rotate(-1deg); font-family: var(--hand); font-size: 14px; }
+  .col-title small { opacity: .6; margin-left: 5px; font-family: var(--mono); }
+  .task-card { position: relative; margin-top: 16px; padding: 16px 13px 12px; min-height: 128px; background: #fff3a0; border: 1px solid rgba(122,84,50,.26); box-shadow: 0 3px 7px rgba(60,40,20,.25); transform: rotate(.5deg); }
+  .task-card.blue { background: #c3e2ff; transform: rotate(-.7deg); }
+  .task-card.green { background: #cdf0c8; }
+  .task-card::before { content: ""; position: absolute; width: 13px; height: 13px; border-radius: 50%; top: 7px; left: 50%; background: radial-gradient(circle at 35% 28%,var(--pin-hi),var(--pin) 60%,var(--pin-dark)); box-shadow: 0 2px 3px rgba(60,40,20,.35); }
+  .task-card h3 { font-family: var(--hand); font-size: 16px; line-height: 1.45; margin: 4px 0 12px; }
+  .pills { display: flex; gap: 5px; flex-wrap: wrap; }
+  .pill { display: inline-flex; align-items: center; gap: 3px; padding: 2px 7px; border-radius: 999px; background: rgba(255,255,255,.47); color: var(--ink2); font-size: 10.5px; }
+  .pill .icon { width: 12px; height: 12px; }
+  .drawer-backdrop { position: absolute; inset: 52px 0 0; background: var(--backdrop); z-index: 10; }
+  .drawer { position: absolute; inset: 0 auto 0 0; width: min(1160px,96%); z-index: 11; display: flex; flex-direction: column; background: var(--paper); background-image: repeating-linear-gradient(0deg,transparent 0 27px,var(--paper-line) 27px 28px); box-shadow: 14px 0 40px rgba(50,32,14,.4); }
+  .drawer-head { display: flex; align-items: baseline; gap: 10px; padding: 14px 50px 12px 20px; border-bottom: 1px dashed var(--paper-edge); position: relative; }
+  .drawer-head .id { color: var(--ink3); font: 12px var(--mono); }
+  .drawer-head h2 { font-family: var(--hand); font-size: 20px; font-weight: 500; }
+  .status { margin-left: auto; color: var(--green); font-weight: 700; font-size: 13px; white-space: nowrap; }
+  .close { width: 34px; height: 34px; border: 0; background: transparent; color: var(--ink3); display: inline-flex; align-items: center; justify-content: center; border-radius: 3px; }
+  .close:hover { color: var(--pin); background: rgba(122,84,50,.08); }
+  .drawer-head .close { position: absolute; right: 10px; top: 9px; }
+  .d-cols { flex: 1; min-height: 0; display: flex; overflow: hidden; }
+  .d-props { width: 41%; max-width: 430px; flex: none; border-right: 1px dashed var(--paper-edge); padding: 16px 20px 24px; overflow: auto; }
+  .d-comments { flex: 1; min-width: 0; overflow: auto; padding: 16px 20px 28px; }
+  .d-sec { margin: 17px 0 8px; color: var(--ink3); font-size: 11px; font-weight: 700; letter-spacing: .8px; text-transform: uppercase; display: flex; align-items: center; gap: 7px; }
+  .d-sec:first-child { margin-top: 0; }
+  .d-sec .n { display: inline-flex; min-width: 18px; height: 18px; align-items: center; justify-content: center; background: rgba(122,84,50,.11); border-radius: 999px; font: 10px var(--mono); }
+  .desc { font-size: 13px; line-height: 1.75; padding: 10px 12px; border: 1px solid rgba(122,84,50,.25); background: rgba(255,255,255,.35); }
+  .round-label { display: flex; align-items: center; gap: 7px; margin-bottom: 12px; color: var(--ink3); font-size: 11px; font-weight: 700; letter-spacing: .6px; }
+  .comment { margin-bottom: 14px; }
+  .who { display: flex; align-items: baseline; gap: 8px; margin-bottom: 5px; color: var(--ink3); font-size: 11px; }
+  .who .author { color: var(--blue); font-size: 12px; font-weight: 700; }
+  .comment-body { font-size: 13.5px; line-height: 1.75; }
+  .comment-body p + p { margin-top: 7px; }
+  .comment-docs { display: grid; gap: 8px; margin-top: 12px; }
+  .doc-card { width: 100%; display: flex; align-items: center; gap: 11px; padding: 10px 11px; text-align: left; color: var(--ink); background: var(--paper2); border: 1px solid rgba(122,84,50,.34); border-radius: 3px; box-shadow: 0 2px 4px rgba(60,40,20,.12); position: relative; overflow: hidden; }
+  .doc-card::after { content: ""; position: absolute; right: -11px; top: -11px; width: 24px; height: 24px; background: #eadcc0; transform: rotate(45deg); border-bottom: 1px solid rgba(122,84,50,.25); }
+  .doc-card:hover { border-color: var(--blue); background: #fff; box-shadow: 0 3px 8px rgba(60,40,20,.18); }
+  .doc-stamp { flex: none; width: 40px; height: 44px; display: flex; align-items: center; justify-content: center; color: #fff; background: var(--blue); border-radius: 2px; font: 700 11px var(--mono); letter-spacing: .5px; box-shadow: inset 0 -3px 0 rgba(0,0,0,.1); }
+  .doc-info { min-width: 0; flex: 1; }
+  .doc-title { display: block; font-weight: 700; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .doc-meta { display: flex; gap: 6px; align-items: center; margin-top: 3px; color: var(--ink3); font-size: 10.5px; }
+  .version-badge { color: var(--blue); background: rgba(43,106,143,.09); padding: 0 5px; border-radius: 3px; font-family: var(--mono); }
+  .doc-open { display: inline-flex; align-items: center; gap: 3px; color: var(--blue); font-size: 11px; font-weight: 700; white-space: nowrap; margin-right: 5px; }
+  .doc-open .icon { width: 13px; height: 13px; }
+  .task-doc-list { display: grid; gap: 7px; }
+  .task-doc-list .doc-card { padding: 8px; background: rgba(255,255,255,.44); box-shadow: none; }
+  .task-doc-list .doc-stamp { width: 34px; height: 38px; font-size: 10px; }
+  .task-doc-list .doc-open { font-size: 0; margin: 0; }
+  .task-doc-list .doc-open .icon { width: 17px; height: 17px; }
+  .source-note { margin-top: 10px; padding: 8px 10px; border-left: 2px dashed var(--paper-edge); color: var(--ink3); font-size: 11px; line-height: 1.6; }
+  .source-note code { font-family: var(--mono); overflow-wrap: anywhere; }
+  .composer { border: 1px solid rgba(122,84,50,.3); background: rgba(255,255,255,.36); padding: 10px; color: var(--ink3); font-size: 12px; }
+  .modal-backdrop { position: fixed; inset: 0; z-index: 40; background: var(--backdrop); display: flex; align-items: center; justify-content: center; padding: 24px; }
+  .library { width: min(980px,96vw); height: min(760px,90vh); display: flex; flex-direction: column; background: var(--paper); background-image: repeating-linear-gradient(0deg,transparent 0 27px,var(--paper-line) 27px 28px); border: 1px solid var(--paper-edge); border-radius: 5px; box-shadow: 0 20px 60px rgba(40,25,10,.4); overflow: hidden; }
+  .modal-head { flex: none; display: flex; align-items: center; gap: 10px; padding: 15px 18px; border-bottom: 1px dashed var(--paper-edge); }
+  .modal-head h2 { font-family: var(--hand); font-size: 21px; font-weight: 500; }
+  .modal-head .sub { color: var(--ink3); font-size: 11px; }
+  .modal-head .close { margin-left: auto; }
+  .library-tools { flex: none; display: flex; gap: 9px; padding: 12px 18px; border-bottom: 1px solid rgba(122,84,50,.15); }
+  .search-wrap { flex: 1; position: relative; }
+  .search-wrap .icon { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); color: var(--ink3); }
+  .search-wrap input, .library-tools select { width: 100%; height: 36px; border: 1px solid rgba(74,63,48,.32); border-radius: 3px; background: var(--paper-field); color: var(--ink); padding: 0 10px; }
+  .search-wrap input { padding-left: 35px; }
+  .library-tools select { width: 140px; }
+  .segment { display: flex; border: 1px solid rgba(74,63,48,.32); border-radius: 3px; overflow: hidden; }
+  .segment button { border: 0; padding: 0 10px; background: rgba(255,255,255,.35); color: var(--ink2); white-space: nowrap; }
+  .segment button.active { background: var(--ink); color: var(--paper); }
+  .library-list { flex: 1; overflow: auto; padding: 6px 18px 20px; }
+  .library-row { width: 100%; display: grid; grid-template-columns: 42px minmax(220px,1fr) 150px 120px 30px; gap: 12px; align-items: center; padding: 13px 8px; border: 0; border-bottom: 1px dashed rgba(122,84,50,.25); background: transparent; color: var(--ink); text-align: left; }
+  .library-row:hover { background: rgba(255,255,255,.45); }
+  .library-row .doc-stamp { width: 36px; height: 40px; font-size: 10px; }
+  .library-title { min-width: 0; }
+  .library-title strong { display: block; font-size: 13px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .library-title span { display: block; color: var(--ink3); font-size: 11px; margin-top: 3px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+  .library-project { font-size: 12px; color: var(--ink2); }
+  .library-time { font: 11px var(--mono); color: var(--ink3); }
+  .library-time .old-version { display: inline-block; color: #8a6d2a; font-family: inherit; margin-top: 3px; }
+  .row-arrow { color: var(--ink3); }
+  .empty { padding: 50px 20px; text-align: center; color: var(--ink3); }
+  .doc-backdrop { z-index: 50; padding: 18px; }
+  .reader { width: min(1060px,97vw); height: min(850px,94vh); display: flex; flex-direction: column; background: var(--paper); border: 1px solid var(--paper-edge); border-radius: 5px; box-shadow: 0 22px 70px rgba(40,25,10,.45); overflow: hidden; }
+  .reader-head { flex: none; display: flex; align-items: flex-start; gap: 12px; padding: 15px 18px 12px; border-bottom: 1px dashed var(--paper-edge); }
+  .reader-heading { min-width: 0; }
+  .reader-heading h2 { font-family: var(--hand); font-size: 21px; font-weight: 500; overflow-wrap: anywhere; }
+  .reader-heading p { margin-top: 4px; color: var(--ink3); font-size: 11px; }
+  .reader-head .close { margin-left: auto; flex: none; }
+  .reader-tools { flex: none; display: flex; align-items: center; gap: 8px; padding: 9px 18px; background: rgba(122,84,50,.045); border-bottom: 1px solid rgba(122,84,50,.16); }
+  .reader-tools select { max-width: 245px; height: 32px; border: 1px solid rgba(74,63,48,.3); background: var(--paper-field); color: var(--ink); border-radius: 3px; padding: 0 8px; font-size: 12px; }
+  .reader-tools .spacer { flex: 1; }
+  .tool-btn { height: 32px; display: inline-flex; align-items: center; gap: 5px; border: 1px solid rgba(74,63,48,.3); background: rgba(255,255,255,.42); color: var(--ink2); border-radius: 3px; padding: 0 9px; font-size: 12px; }
+  .tool-btn:hover, .tool-btn.active { background: var(--ink); color: var(--paper); }
+  .tool-btn .icon { width: 14px; height: 14px; }
+  .version-note { flex: none; padding: 7px 22px; background: rgba(232,163,61,.1); color: #79571e; border-bottom: 1px solid rgba(232,163,61,.2); font-size: 11px; }
+  .reader-scroll { flex: 1; overflow: auto; overscroll-behavior: contain; }
+  .markdown { max-width: 760px; margin: 0 auto; padding: 34px 36px 70px; font-size: 14px; line-height: 1.85; }
+  .markdown h1 { font-family: var(--hand); font-size: 28px; line-height: 1.35; font-weight: 500; margin-bottom: 12px; }
+  .markdown h2 { font-size: 18px; margin: 30px 0 10px; padding-bottom: 5px; border-bottom: 1px dashed var(--paper-edge); }
+  .markdown h3 { font-size: 15px; margin: 20px 0 7px; }
+  .markdown p { margin: 9px 0; }
+  .markdown ul, .markdown ol { margin: 8px 0; padding-left: 24px; }
+  .markdown li { margin: 4px 0; }
+  .markdown blockquote { margin: 14px 0; padding: 9px 14px; border-left: 3px solid var(--amber); background: rgba(232,163,61,.08); color: var(--ink2); }
+  .markdown table { border-collapse: collapse; width: 100%; margin: 14px 0; font-size: 12.5px; }
+  .markdown th, .markdown td { border: 1px solid rgba(122,84,50,.28); padding: 7px 9px; text-align: left; }
+  .markdown th { background: rgba(122,84,50,.09); }
+  .markdown code { font-family: var(--mono); font-size: .9em; background: rgba(122,84,50,.1); border-radius: 3px; padding: 1px 5px; }
+  .markdown pre { margin: 14px 0; padding: 13px 15px; overflow: auto; background: #40382e; color: #f7edd8; border-radius: 3px; }
+  .markdown pre code { padding: 0; background: none; color: inherit; }
+  .markdown .callout { margin: 15px 0; padding: 12px 14px; background: rgba(43,106,143,.08); border: 1px solid rgba(43,106,143,.2); }
+  .raw-doc { max-width: 820px; margin: 0 auto; padding: 28px 32px 60px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12.5px/1.8 var(--mono); color: var(--ink2); }
+  .reader-foot { flex: none; display: flex; align-items: center; gap: 8px; padding: 9px 18px calc(9px + env(safe-area-inset-bottom)); border-top: 1px dashed var(--paper-edge); background: var(--paper); }
+  .reader-foot .path { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--ink3); font: 10.5px var(--mono); }
+  .reader-foot .tool-btn { flex: none; }
+  .toast { position: fixed; left: 50%; bottom: 28px; z-index: 100; transform: translateX(-50%); background: #40382e; color: var(--cream); border-radius: 4px; padding: 9px 15px; box-shadow: 0 5px 18px rgba(0,0,0,.3); font-size: 12px; }
+  @media (max-width: 900px) {
+    .demo-head p { display: none; }
+    .library-row { grid-template-columns: 42px minmax(180px,1fr) 105px 28px; }
+    .library-project { display: none; }
+    .library-tools { flex-wrap: wrap; }
+    .search-wrap { min-width: 55%; }
+    .reader-tools .tool-label { display: none; }
+  }
+  @media (max-width: 768px) {
+    body { padding: 0; }
+    .demo-head { min-height: 48px; margin: 0; padding: 7px 10px; gap: 8px; }
+    .demo-head h1 { font-size: 14px; }
+    .demo-actions { margin-left: auto; }
+    .demo-actions button { min-height: 34px; padding: 5px 8px; font-size: 11px; }
+    .app-shell { height: calc(100vh - 48px); min-height: 560px; border: 0; border-radius: 0; }
+    .topbar { gap: 5px; padding: 0 8px; }
+    .brand { font-size: 0; gap: 0; }
+    .project-btn { max-width: 75px; padding: 0 6px; }
+    .quota { display: none; }
+    .top-btn { padding: 0 7px; }
+    .top-btn .label { display: none; }
+    .board { display: block; padding: 12px; }
+    .board section { margin-bottom: 18px; }
+    .drawer { width: 100%; }
+    .drawer-head { padding-left: 14px; gap: 7px; }
+    .drawer-head h2 { font-size: 18px; }
+    .drawer-head .status { font-size: 11px; }
+    .d-cols { flex-direction: column; overflow-y: auto; }
+    .d-comments { order: -1; overflow: visible; padding: 14px; }
+    .d-props { width: auto; max-width: none; border-right: 0; border-top: 1px dashed var(--paper-edge); overflow: visible; padding: 14px; }
+    .doc-card { min-height: 64px; }
+    .doc-open { min-width: 38px; min-height: 38px; justify-content: center; }
+    .modal-backdrop, .doc-backdrop { padding: 0; }
+    .library, .reader { width: 100vw; height: 100dvh; max-height: none; border: 0; border-radius: 0; }
+    .library-tools { padding: 10px 12px; gap: 7px; }
+    .search-wrap { min-width: 100%; }
+    .library-tools select { flex: 1; width: auto; height: 40px; }
+    .segment button { min-height: 40px; }
+    .library-list { padding: 4px 10px 18px; }
+    .library-row { grid-template-columns: 38px minmax(0,1fr) 26px; gap: 9px; padding: 12px 5px; }
+    .library-time, .library-project { display: none; }
+    .reader-head { padding: 12px 12px 10px 15px; }
+    .reader-heading h2 { font-size: 18px; }
+    .reader-tools { padding: 8px 12px; gap: 6px; }
+    .reader-tools select { min-width: 0; flex: 1; height: 38px; }
+    .reader-tools .spacer { display: none; }
+    .reader-tools .tool-btn { height: 38px; }
+    .version-note { padding: 7px 15px; }
+    .markdown { padding: 24px 18px 60px; font-size: 14px; }
+    .markdown h1 { font-size: 25px; }
+    .markdown table { display: block; overflow-x: auto; white-space: nowrap; }
+    .raw-doc { padding: 22px 16px 50px; }
+    .reader-foot { padding-left: 12px; padding-right: 12px; }
+    .reader-foot .path { display: none; }
+    .reader-foot .tool-btn { flex: 1; justify-content: center; min-height: 40px; }
+  }
+  @media (prefers-reduced-motion: reduce) { * { scroll-behavior: auto !important; } }
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true">
+  <symbol id="i-doc" viewBox="0 0 24 24"><path d="M6 2h8l4 4v16H6z"/><path d="M14 2v5h5M9 12h6M9 16h6"/></symbol>
+  <symbol id="i-x" viewBox="0 0 24 24"><path d="M6 6l12 12M18 6L6 18"/></symbol>
+  <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M14 7l5 5-5 5"/></symbol>
+  <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6.5"/><path d="M16 16l5 5"/></symbol>
+  <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V4H4v12h4"/></symbol>
+  <symbol id="i-download" viewBox="0 0 24 24"><path d="M12 3v12M7 10l5 5 5-5M4 20h16"/></symbol>
+  <symbol id="i-code" viewBox="0 0 24 24"><path d="M8 6l-6 6 6 6M16 6l6 6-6 6M14 3l-4 18"/></symbol>
+  <symbol id="i-eye" viewBox="0 0 24 24"><path d="M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/></symbol>
+</svg>
+
+<header class="demo-head">
+  <h1>任务文档中心 · 交互 Demo</h1>
+  <p>静态原型，数据均为示例。点击文档卡阅读；文档库可搜索、筛选、切换历史版本。</p>
+  <div class="demo-actions">
+    <button type="button" id="demo-task">任务详情</button>
+    <button type="button" id="demo-library">文档库</button>
+  </div>
+</header>
+
+<main class="app-shell">
+  <nav class="topbar" aria-label="看板顶栏">
+    <div class="brand"><span class="pin"></span>Taskpin</div>
+    <button class="project-btn" type="button">全部项目 ▾</button>
+    <div class="top-spacer"></div>
+    <button class="top-btn" type="button" data-open-library aria-label="打开文档库">
+      <svg class="icon"><use href="#i-doc"/></svg><span class="label">文档</span><span class="count">6</span>
+    </button>
+    <span class="quota">¥44.59 · 46% · 33%</span>
+    <button class="top-btn" type="button" aria-label="设置">⚙</button>
+  </nav>
+
+  <div class="board" aria-label="任务看板背景">
+    <section><h2 class="col-title">待规划 <small>3</small></h2><article class="task-card"><h3>整理移动端反馈</h3><div class="pills"><span class="pill">#128</span><span class="pill">Taskpin</span></div></article></section>
+    <section><h2 class="col-title">待办 <small>2</small></h2><article class="task-card blue"><h3>评估全文检索方案</h3><div class="pills"><span class="pill">#126</span><span class="pill">高</span></div></article></section>
+    <section><h2 class="col-title">进行中 <small>1</small></h2><article class="task-card"><h3>优化执行输出</h3><div class="pills"><span class="pill">#125</span><span class="pill">kimi</span></div></article></section>
+    <section><h2 class="col-title">阻塞 <small>1</small></h2><article class="task-card blue"><h3>确认文档收录范围</h3><div class="pills"><span class="pill">#122</span></div></article></section>
+    <section><h2 class="col-title">待验收 <small>2</small></h2><article class="task-card green"><h3>调研 Taskpin 文档中心方案</h3><div class="pills"><span class="pill">#124</span><span class="pill"><svg class="icon"><use href="#i-doc"/></svg>2</span><span class="pill">● 待查看</span></div></article></section>
+    <section><h2 class="col-title">已完成 <small>8</small></h2><article class="task-card green"><h3>项目记忆检索评估</h3><div class="pills"><span class="pill">#119</span><span class="pill"><svg class="icon"><use href="#i-doc"/></svg>1</span></div></article></section>
+  </div>
+
+  <div class="drawer-backdrop" id="drawer-backdrop"></div>
+  <section class="drawer" id="task-drawer" aria-label="任务详情">
+    <header class="drawer-head">
+      <span class="id">#124</span><h2>调研 Taskpin 文档中心方案</h2><span class="status">待验收</span>
+      <button class="close" type="button" id="close-drawer" aria-label="关闭任务详情"><svg class="icon"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="d-cols">
+      <aside class="d-props">
+        <h3 class="d-sec">任务描述</h3>
+        <div class="desc">让 Agent 生成的 Markdown 文档可以直接在看板里阅读和追溯，不用再打开本地目录。</div>
+        <h3 class="d-sec">交付文档 <span class="n">2</span></h3>
+        <div class="task-doc-list">
+          <button class="doc-card" type="button" data-doc="research">
+            <span class="doc-stamp">MD</span><span class="doc-info"><span class="doc-title">Taskpin 文档中心交互方案</span><span class="doc-meta"><span class="version-badge">v3</span>今天 14:32 · 8.6 KB</span></span><span class="doc-open"><svg class="icon"><use href="#i-arrow"/></svg></span>
+          </button>
+          <button class="doc-card" type="button" data-doc="decision">
+            <span class="doc-stamp">MD</span><span class="doc-info"><span class="doc-title">存储与权限设计决策</span><span class="doc-meta"><span class="version-badge">v1</span>今天 14:30 · 3.2 KB</span></span><span class="doc-open"><svg class="icon"><use href="#i-arrow"/></svg></span>
+          </button>
+        </div>
+        <div class="source-note">文档快照随任务保存，原文件仍留在项目目录。再次登记同一文档会生成新版本。</div>
+        <h3 class="d-sec">验收标准</h3>
+        <div class="desc">✓ 评论中可直接打开文档<br>✓ 手机端可全屏阅读<br>✓ 能查找最新与历史版本</div>
+      </aside>
+      <section class="d-comments">
+        <div class="round-label">最新一轮</div>
+        <article class="comment">
+          <div class="who"><span class="author">Agent</span><span>今天 14:32</span></div>
+          <div class="comment-body">
+            <p>方案调研和交互流程已整理完成。推荐“交付评论直接打开 + 全局文档库”共用同一份文档索引。</p>
+            <p>本次交付两份文档，均已登记为任务产物：</p>
+            <div class="comment-docs">
+              <button class="doc-card" type="button" data-doc="research">
+                <span class="doc-stamp">MD</span><span class="doc-info"><span class="doc-title">Taskpin 文档中心交互方案</span><span class="doc-meta"><span class="version-badge">v3</span>刚刚更新 · 8.6 KB</span></span><span class="doc-open">查看<svg class="icon"><use href="#i-arrow"/></svg></span>
+              </button>
+              <button class="doc-card" type="button" data-doc="decision">
+                <span class="doc-stamp">MD</span><span class="doc-info"><span class="doc-title">存储与权限设计决策</span><span class="doc-meta"><span class="version-badge">v1</span>3.2 KB</span></span><span class="doc-open">查看<svg class="icon"><use href="#i-arrow"/></svg></span>
+              </button>
+            </div>
+          </div>
+        </article>
+        <div class="composer">写评论，或输入“开工”继续执行……</div>
+      </section>
+    </div>
+  </section>
+</main>
+
+<div class="modal-backdrop hidden" id="library-modal">
+  <section class="library" role="dialog" aria-modal="true" aria-labelledby="library-title">
+    <header class="modal-head"><svg class="icon"><use href="#i-doc"/></svg><h2 id="library-title">文档库</h2><span class="sub" id="library-count">6 份文档</span><button class="close" type="button" data-close-library aria-label="关闭文档库"><svg class="icon"><use href="#i-x"/></svg></button></header>
+    <div class="library-tools">
+      <label class="search-wrap"><svg class="icon"><use href="#i-search"/></svg><input id="doc-search" type="search" placeholder="搜索标题、任务或源路径…" aria-label="搜索文档"></label>
+      <select id="project-filter" aria-label="按项目筛选"><option value="">全部项目</option><option>Taskpin</option><option>个人网站</option><option>产品研究</option></select>
+      <div class="segment" aria-label="版本筛选"><button class="active" type="button" data-version-filter="latest">最新版</button><button type="button" data-version-filter="all">全部版本</button></div>
+    </div>
+    <div class="library-list" id="library-list"></div>
+  </section>
+</div>
+
+<div class="modal-backdrop doc-backdrop hidden" id="reader-modal">
+  <article class="reader" role="dialog" aria-modal="true" aria-labelledby="reader-title">
+    <header class="reader-head">
+      <span class="doc-stamp">MD</span>
+      <div class="reader-heading"><h2 id="reader-title"></h2><p id="reader-subtitle"></p></div>
+      <button class="close" type="button" id="close-reader" aria-label="关闭文档"><svg class="icon"><use href="#i-x"/></svg></button>
+    </header>
+    <div class="reader-tools">
+      <select id="version-select" aria-label="选择文档版本"></select>
+      <button class="tool-btn active" type="button" id="rendered-btn"><svg class="icon"><use href="#i-eye"/></svg><span class="tool-label">阅读</span></button>
+      <button class="tool-btn" type="button" id="raw-btn"><svg class="icon"><use href="#i-code"/></svg><span class="tool-label">原文</span></button>
+      <span class="spacer"></span>
+      <button class="tool-btn" type="button" id="copy-link"><svg class="icon"><use href="#i-copy"/></svg><span class="tool-label">复制链接</span></button>
+    </div>
+    <div class="version-note" id="version-note"></div>
+    <div class="reader-scroll" id="reader-scroll"><div class="markdown" id="reader-content"></div><pre class="raw-doc hidden" id="reader-raw"></pre></div>
+    <footer class="reader-foot"><span class="path" id="source-path"></span><button class="tool-btn" type="button" id="copy-path"><svg class="icon"><use href="#i-copy"/></svg>复制源路径</button><button class="tool-btn" type="button" id="download-doc"><svg class="icon"><use href="#i-download"/></svg>下载 Markdown</button></footer>
+  </article>
+</div>
+<div class="toast hidden" id="toast" role="status"></div>
+
+<script>
+  const researchV3 = `<h1>Taskpin 文档中心交互方案</h1><p>让 Agent 交付的 Markdown 文档从“本地路径”变成看板里可阅读、可分享、可追溯的任务产物。</p><blockquote>核心建议：交付评论与全局文档库共用同一份文档索引；保存交付快照，不直接暴露项目目录。</blockquote><h2>1. 三条使用路径</h2><h3>交付即阅读</h3><p>Agent 在交付评论中登记文档，用户点击文档卡片即可打开阅读器，不再复制路径到 Finder。</p><ul><li>文档卡片显示标题、版本、更新时间与大小</li><li>桌面端大弹窗，移动端全屏阅读</li><li>支持渲染视图、Markdown 原文与下载</li></ul><h3>任务内追溯</h3><p>任务抽屉固定展示“交付文档”，避免文档淹没在评论历史中。</p><h3>跨任务查找</h3><p>顶栏文档库按最近更新排列，可按项目、任务和标题筛选，并查看历史版本。</p><h2>2. 方案比较</h2><table><thead><tr><th>方式</th><th>优点</th><th>问题</th><th>结论</th></tr></thead><tbody><tr><td>静态映射项目目录</td><td>实现最快</td><td>暴露范围大、链接易失效</td><td>不采用</td></tr><tr><td>只记录源路径</td><td>没有文件副本</td><td>移动或修改后不可追溯</td><td>不适合历史</td></tr><tr><td>登记并保存快照</td><td>稳定、可控、有版本</td><td>需要 Agent 登记</td><td><strong>推荐</strong></td></tr></tbody></table><h2>3. 文档登记</h2><p>文档仍写在项目目录中，交付时通过 CLI 登记。相同源路径再次登记时生成新版本。</p><pre><code>taskctl doc add 124 \
+  --path docs/document-center.md \
+  --title "Taskpin 文档中心交互方案"</code></pre><div class="callout"><strong>边界：</strong>第一期只内联渲染 Markdown。HTML 作为下载文件处理，不直接执行其中的脚本。</div><h2>4. 验收清单</h2><ol><li>交付评论里的文档卡片可以直接打开。</li><li>手机端无需 hover、拖拽或横向滑动。</li><li>文档库能找到最新版和每次交付的历史快照。</li><li>公网访问沿用 Taskpin Token 认证。</li></ol>`;
+  const researchRaw = `# Taskpin 文档中心交互方案\n\n让 Agent 交付的 Markdown 文档从“本地路径”变成看板里可阅读、可分享、可追溯的任务产物。\n\n> 核心建议：交付评论与全局文档库共用同一份文档索引；保存交付快照，不直接暴露项目目录。\n\n## 1. 三条使用路径\n\n### 交付即阅读\n\nAgent 在交付评论中登记文档，用户点击文档卡片即可打开阅读器，不再复制路径到 Finder。\n\n- 文档卡片显示标题、版本、更新时间与大小\n- 桌面端大弹窗，移动端全屏阅读\n- 支持渲染视图、Markdown 原文与下载\n\n### 任务内追溯\n\n任务抽屉固定展示“交付文档”，避免文档淹没在评论历史中。\n\n### 跨任务查找\n\n顶栏文档库按最近更新排列，可按项目、任务和标题筛选，并查看历史版本。\n\n## 2. 方案比较\n\n| 方式 | 优点 | 问题 | 结论 |\n| --- | --- | --- | --- |\n| 静态映射项目目录 | 实现最快 | 暴露范围大、链接易失效 | 不采用 |\n| 只记录源路径 | 没有文件副本 | 移动或修改后不可追溯 | 不适合历史 |\n| 登记并保存快照 | 稳定、可控、有版本 | 需要 Agent 登记 | 推荐 |\n\n## 3. 文档登记\n\n\`\`\`bash\ntaskctl doc add 124 --path docs/document-center.md --title "Taskpin 文档中心交互方案"\n\`\`\`\n\n## 4. 验收清单\n\n1. 交付评论里的文档卡片可以直接打开。\n2. 手机端无需 hover、拖拽或横向滑动。\n3. 文档库能找到最新版和每次交付的历史快照。\n4. 公网访问沿用 Taskpin Token 认证。`;
+
+  const docs = [
+    { id: 'research', title: 'Taskpin 文档中心交互方案', task: '#124 调研 Taskpin 文档中心方案', project: 'Taskpin', updated: '今天 14:32', path: '~/Taskpin/docs/document-center.md', versions: [
+      { v: 3, time: '今天 14:32', note: '最新版 · 补充移动端阅读与版本追溯', html: researchV3, raw: researchRaw },
+      { v: 2, time: '今天 11:18', note: '历史版本 · 增加三种存储方式比较', html: '<h1>Taskpin 文档中心交互方案</h1><p>版本 2：完成主流程与存储方式比较。</p><h2>主流程</h2><ol><li>Agent 生成 Markdown 文档</li><li>交付时登记文档快照</li><li>用户从评论或文档库打开</li></ol><h2>待补充</h2><p>移动端阅读细节与历史版本入口。</p>', raw: '# Taskpin 文档中心交互方案\n\n版本 2：完成主流程与存储方式比较。\n\n## 主流程\n\n1. Agent 生成 Markdown 文档\n2. 交付时登记文档快照\n3. 用户从评论或文档库打开\n\n## 待补充\n\n移动端阅读细节与历史版本入口。' },
+      { v: 1, time: '昨天 18:06', note: '历史版本 · 初始调研大纲', html: '<h1>Taskpin 文档中心交互方案</h1><p>版本 1：初始调研大纲。</p><h2>需要回答的问题</h2><ul><li>文档如何进入看板？</li><li>评论中的链接指向哪里？</li><li>如何查看历史文档？</li></ul>', raw: '# Taskpin 文档中心交互方案\n\n版本 1：初始调研大纲。\n\n## 需要回答的问题\n\n- 文档如何进入看板？\n- 评论中的链接指向哪里？\n- 如何查看历史文档？' }
+    ] },
+    { id: 'decision', title: '存储与权限设计决策', task: '#124 调研 Taskpin 文档中心方案', project: 'Taskpin', updated: '今天 14:30', path: '~/Taskpin/docs/document-storage.md', versions: [{ v: 1, time: '今天 14:30', note: '最新版 · 架构决策记录', html: '<h1>存储与权限设计决策</h1><h2>决定</h2><p>文档内容以快照形式存入看板数据目录，索引记录项目、任务、源路径和版本。</p><h2>安全边界</h2><ul><li>不提供任意本地路径读取接口</li><li>只允许登记项目主目录内的 Markdown 文件</li><li>非本机访问必须通过现有 Token 认证</li><li>Markdown 渲染前先转义，拒绝内联 HTML 脚本</li></ul><h2>文件生命周期</h2><p>任务删除时级联清理文档索引与快照；源文件保持不动。</p>', raw: '# 存储与权限设计决策\n\n## 决定\n\n文档内容以快照形式存入看板数据目录，索引记录项目、任务、源路径和版本。\n\n## 安全边界\n\n- 不提供任意本地路径读取接口\n- 只允许登记项目主目录内的 Markdown 文件\n- 非本机访问必须通过现有 Token 认证\n- Markdown 渲染前先转义，拒绝内联 HTML 脚本' }] },
+    { id: 'mobile', title: '移动端文档阅读与导航调研', task: '#121 改善手机端验收体验', project: 'Taskpin', updated: '昨天 16:42', path: '~/Taskpin/docs/mobile-reading.md', versions: [{ v: 1, time: '昨天 16:42', note: '最新版', html: '<h1>移动端文档阅读与导航调研</h1><h2>设计原则</h2><ul><li>阅读器全屏，关闭按钮始终可见</li><li>正文保持合适行宽，表格区域允许局部横向滚动</li><li>版本、原文和下载均使用按钮，不依赖 hover</li></ul><h2>推荐流程</h2><p>任务评论 → 文档全屏阅读 → 关闭后回到原评论滚动位置。</p>', raw: '# 移动端文档阅读与导航调研\n\n## 设计原则\n\n- 阅读器全屏，关闭按钮始终可见\n- 正文保持合适行宽，表格区域允许局部横向滚动\n- 版本、原文和下载均使用按钮，不依赖 hover' }] },
+    { id: 'memory', title: '项目记忆检索评估报告', task: '#119 评估项目记忆检索效果', project: 'Taskpin', updated: '12 月 7 日', path: '~/Taskpin/docs/memory-evaluation.md', versions: [{ v: 1, time: '12 月 7 日', note: '最新版', html: '<h1>项目记忆检索评估报告</h1><h2>结论</h2><p>当前个人项目语料规模下，BM25 与时间衰减已经足够，不需要引入向量数据库。</p><h2>观察</h2><ul><li>标题精确词的检索效果最好</li><li>近期记忆的命中率更高</li><li>交付文档未来可纳入同一检索入口</li></ul>', raw: '# 项目记忆检索评估报告\n\n## 结论\n\n当前个人项目语料规模下，BM25 与时间衰减已经足够，不需要引入向量数据库。' }] },
+    { id: 'homepage', title: '个人网站首页改版复盘', task: '#108 完成首页内容重组', project: '个人网站', updated: '12 月 5 日', path: '~/personal-site/docs/homepage-retro.md', versions: [{ v: 1, time: '12 月 5 日', note: '最新版', html: '<h1>个人网站首页改版复盘</h1><p>首页从作品列表调整为“当前关注点 + 代表项目 + 最近写作”。</p><h2>后续</h2><p>继续观察移动端首屏的信息密度。</p>', raw: '# 个人网站首页改版复盘\n\n首页从作品列表调整为“当前关注点 + 代表项目 + 最近写作”。' }] },
+    { id: 'weekly', title: 'AI 工作流观察 · 第 49 周', task: '#115 整理每周产品研究', project: '产品研究', updated: '12 月 3 日', path: '~/research/weekly/2026-w49.md', versions: [{ v: 1, time: '12 月 3 日', note: '最新版', html: '<h1>AI 工作流观察 · 第 49 周</h1><h2>本周主题</h2><p>Agent 交付物正在从对话文本扩展为可管理的文件产物。</p><h2>值得跟踪</h2><ul><li>任务与文件的关联方式</li><li>长任务的阶段性交付</li><li>文档版本与验收记录</li></ul>', raw: '# AI 工作流观察 · 第 49 周\n\n## 本周主题\n\nAgent 交付物正在从对话文本扩展为可管理的文件产物。' }] }
+  ];
+
+  const $ = (s) => document.querySelector(s);
+  const drawer = $('#task-drawer');
+  const drawerBackdrop = $('#drawer-backdrop');
+  const libraryModal = $('#library-modal');
+  const readerModal = $('#reader-modal');
+  let currentDoc = null;
+  let currentVersion = 0;
+  let versionFilter = 'latest';
+  let lastFocus = null;
+  let toastTimer;
+
+  function showDrawer() {
+    drawer.classList.remove('hidden');
+    drawerBackdrop.classList.remove('hidden');
+    $('#close-drawer').focus({ preventScroll: true });
+  }
+  function hideDrawer() {
+    drawer.classList.add('hidden');
+    drawerBackdrop.classList.add('hidden');
+  }
+  function openLibrary() {
+    lastFocus = document.activeElement;
+    renderLibrary();
+    libraryModal.classList.remove('hidden');
+    $('#doc-search').focus({ preventScroll: true });
+  }
+  function closeLibrary() {
+    libraryModal.classList.add('hidden');
+    if (lastFocus) lastFocus.focus({ preventScroll: true });
+  }
+  function libraryEntries() {
+    const query = $('#doc-search').value.trim().toLowerCase();
+    const project = $('#project-filter').value;
+    const entries = [];
+    for (const doc of docs) {
+      if (project && doc.project !== project) continue;
+      const haystack = `${doc.title} ${doc.task} ${doc.path}`.toLowerCase();
+      if (query && !haystack.includes(query)) continue;
+      const versions = versionFilter === 'latest' ? [0] : doc.versions.map((_, i) => i);
+      versions.forEach((vi) => entries.push({ doc, vi }));
+    }
+    return entries;
+  }
+  function renderLibrary() {
+    const entries = libraryEntries();
+    $('#library-count').textContent = `${entries.length} ${versionFilter === 'latest' ? '份文档' : '个版本'}`;
+    $('#library-list').innerHTML = entries.length ? entries.map(({ doc, vi }) => {
+      const ver = doc.versions[vi];
+      return `<button class="library-row" type="button" data-library-doc="${doc.id}" data-version="${vi}"><span class="doc-stamp">MD</span><span class="library-title"><strong>${doc.title}</strong><span>${doc.task}</span></span><span class="library-project">${doc.project}</span><span class="library-time">${ver.time}<br><span class="old-version">${vi === 0 ? `v${ver.v} · 最新` : `v${ver.v} · 历史`}</span></span><svg class="icon row-arrow"><use href="#i-arrow"/></svg></button>`;
+    }).join('') : '<div class="empty">没有匹配的文档<br><small>试试其他关键词或项目</small></div>';
+    document.querySelectorAll('[data-library-doc]').forEach((btn) => btn.addEventListener('click', () => openReader(btn.dataset.libraryDoc, Number(btn.dataset.version))));
+  }
+  function openReader(id, versionIndex = 0) {
+    currentDoc = docs.find((d) => d.id === id);
+    currentVersion = versionIndex;
+    $('#reader-title').textContent = currentDoc.title;
+    $('#reader-subtitle').textContent = `${currentDoc.task} · ${currentDoc.project}`;
+    $('#source-path').textContent = currentDoc.path;
+    $('#version-select').innerHTML = currentDoc.versions.map((v, i) => `<option value="${i}"${i === versionIndex ? ' selected' : ''}>v${v.v} · ${v.time}${i === 0 ? ' · 最新版' : ''}</option>`).join('');
+    setReaderVersion();
+    setReaderMode('rendered');
+    readerModal.classList.remove('hidden');
+    $('#reader-scroll').scrollTop = 0;
+    $('#close-reader').focus({ preventScroll: true });
+  }
+  function setReaderVersion() {
+    const ver = currentDoc.versions[currentVersion];
+    $('#reader-content').innerHTML = ver.html;
+    $('#reader-raw').textContent = ver.raw;
+    $('#version-note').textContent = ver.note;
+  }
+  function setReaderMode(mode) {
+    const raw = mode === 'raw';
+    $('#reader-content').classList.toggle('hidden', raw);
+    $('#reader-raw').classList.toggle('hidden', !raw);
+    $('#raw-btn').classList.toggle('active', raw);
+    $('#rendered-btn').classList.toggle('active', !raw);
+    $('#reader-scroll').scrollTop = 0;
+  }
+  function closeReader() {
+    readerModal.classList.add('hidden');
+    if (!libraryModal.classList.contains('hidden')) $('#doc-search').focus({ preventScroll: true });
+  }
+  function toast(message) {
+    clearTimeout(toastTimer);
+    $('#toast').textContent = message;
+    $('#toast').classList.remove('hidden');
+    toastTimer = setTimeout(() => $('#toast').classList.add('hidden'), 1800);
+  }
+  async function copyText(text, message) {
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch {
+      const input = document.createElement('textarea');
+      input.value = text; document.body.appendChild(input); input.select();
+      document.execCommand('copy'); input.remove();
+    }
+    toast(message);
+  }
+
+  document.querySelectorAll('[data-doc]').forEach((btn) => btn.addEventListener('click', () => openReader(btn.dataset.doc)));
+  document.querySelectorAll('[data-open-library]').forEach((btn) => btn.addEventListener('click', openLibrary));
+  document.querySelectorAll('[data-close-library]').forEach((btn) => btn.addEventListener('click', closeLibrary));
+  $('#demo-task').addEventListener('click', () => { closeLibrary(); closeReader(); showDrawer(); });
+  $('#demo-library').addEventListener('click', () => { closeReader(); hideDrawer(); openLibrary(); });
+  $('#close-drawer').addEventListener('click', hideDrawer);
+  $('#close-reader').addEventListener('click', closeReader);
+  $('#doc-search').addEventListener('input', renderLibrary);
+  $('#project-filter').addEventListener('change', renderLibrary);
+  document.querySelectorAll('[data-version-filter]').forEach((btn) => btn.addEventListener('click', () => {
+    versionFilter = btn.dataset.versionFilter;
+    document.querySelectorAll('[data-version-filter]').forEach((b) => b.classList.toggle('active', b === btn));
+    renderLibrary();
+  }));
+  $('#version-select').addEventListener('change', (e) => { currentVersion = Number(e.target.value); setReaderVersion(); setReaderMode('rendered'); });
+  $('#rendered-btn').addEventListener('click', () => setReaderMode('rendered'));
+  $('#raw-btn').addEventListener('click', () => setReaderMode('raw'));
+  $('#copy-link').addEventListener('click', () => copyText(`${location.href.split('#')[0]}#document=${currentDoc.id}&v=${currentDoc.versions[currentVersion].v}`, '文档链接已复制'));
+  $('#copy-path').addEventListener('click', () => copyText(currentDoc.path, '源文件路径已复制'));
+  $('#download-doc').addEventListener('click', () => {
+    const blob = new Blob([currentDoc.versions[currentVersion].raw], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = `${currentDoc.title}.md`; a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast('Markdown 文档已下载');
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (!readerModal.classList.contains('hidden')) closeReader();
+    else if (!libraryModal.classList.contains('hidden')) closeLibrary();
+    else if (!drawer.classList.contains('hidden')) hideDrawer();
+  });
+
+  const hashDoc = location.hash.match(/#document=([\w-]+)/);
+  if (hashDoc && docs.some((d) => d.id === hashDoc[1])) openReader(hashDoc[1]);
+</script>
+</body>
+</html>

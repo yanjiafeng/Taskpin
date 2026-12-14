@@ -1,0 +1,1011 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Taskpin 看板 · Agent 团队集成 Demo</title>
+<style>
+  :root { --cork:#c89866; --paper:#fbf3df; --paper-deep:#f2e3c5; --ink:#44392c; --muted:#6c5b45; --pin:#c94332; --sage:#2f6f49; --blue:#386b82; --amber:#956313; --line:rgba(87,63,34,.28); --yellow:#fff1a0; --blue-note:#deedf0; --green-note:#e2edcf; --hand:"Marker Felt","Chalkboard SE","Comic Sans MS",cursive; --mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace; }
+  * { box-sizing:border-box; margin:0; padding:0; }
+  html { scroll-behavior:smooth; }
+  body { min-width:320px; padding:22px 24px 46px; color:var(--ink); background-color:var(--cork); background-image:radial-gradient(rgba(87,63,34,.16) 1.2px,transparent 1.5px),repeating-linear-gradient(0deg,rgba(87,63,34,.05) 0 2px,transparent 2px 9px); background-size:26px 26px,auto; font:14px/1.6 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif; }
+  button,input,select,textarea { font:inherit; } button,a,label,summary { touch-action:manipulation; -webkit-tap-highlight-color:rgba(68,57,44,.14); } button { color:inherit; } a { color:#234f66; text-underline-offset:3px; }
+  button:focus-visible,a:focus-visible,input:focus-visible,select:focus-visible,textarea:focus-visible,summary:focus-visible { outline:3px solid #174f70; outline-offset:3px; } button:disabled { cursor:not-allowed; opacity:.5; }
+  .skip-link { position:fixed; top:8px; left:8px; z-index:50; padding:10px 14px; background:var(--yellow); transform:translateY(-160%); } .skip-link:focus { transform:translateY(0); }
+  .shell { max-width:1320px; margin:0 auto; } .backlink { display:inline-block; margin-bottom:13px; color:#49321c; font-weight:700; }
+  .masthead { display:flex; justify-content:space-between; align-items:end; gap:20px; margin-bottom:16px; } .eyebrow { color:#50391f; font:700 11px var(--mono); letter-spacing:.08em; }
+  h1 { margin-top:3px; color:var(--paper); font:700 30px/1.2 var(--hand); text-shadow:0 2px 2px rgba(68,45,22,.3); } .masthead p { max-width:760px; margin-top:5px; color:#49321c; font-size:13px; }
+  .project-chip { flex:none; min-width:238px; padding:10px 14px; border:1px solid rgba(251,243,223,.35); border-radius:4px; color:var(--paper); background:rgba(68,45,22,.24); text-align:left; cursor:pointer; } .project-chip:hover { background:rgba(68,45,22,.38); } .project-chip strong { display:block; } .project-chip span { color:#f2e3c5; font-size:11px; }
+  .wizard-steps { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:7px; margin-bottom:15px; } .wizard-steps span { padding:8px 10px; border:1px solid var(--line); border-radius:4px; color:var(--muted); font-size:11px; text-align:center; } .wizard-steps span.active { color:var(--ink); background:var(--yellow); font-weight:750; }
+  .extract-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; } .source-card { padding:13px; border:1px solid var(--line); border-radius:4px; background:#fffaf0; } .source-card h3 { font-size:13px; } .source-card p { margin-top:5px; color:var(--muted); font-size:11px; }
+  @media(max-width:680px) { .wizard-steps,.extract-grid { grid-template-columns:minmax(0,1fr); } }
+  .paper { min-width:0; border:1px solid var(--line); border-radius:4px; background:var(--paper); box-shadow:0 3px 5px rgba(68,45,22,.15),0 14px 24px -19px rgba(68,45,22,.7); }
+  .journey { display:grid; grid-template-columns:repeat(5,minmax(0,1fr)); gap:0; margin-bottom:14px; overflow:hidden; }
+  .journey button { position:relative; min-height:66px; padding:10px 12px 10px 43px; border:0; border-right:1px dashed var(--line); background:transparent; text-align:left; cursor:pointer; } .journey button:last-child { border-right:0; } .journey button[aria-current="step"] { background:var(--yellow); } .journey button:hover { background:rgba(255,241,160,.42); }
+  .journey .jnum { position:absolute; top:15px; left:12px; display:grid; place-items:center; width:23px; height:23px; border-radius:50%; color:white; background:var(--blue); font:700 10px var(--mono); } .journey strong { display:block; font-size:12px; } .journey small { display:block; margin-top:2px; color:var(--muted); font-size:10px; line-height:1.35; }
+  .workspace-nav { display:flex; flex-wrap:wrap; gap:7px; margin-bottom:14px; } .workspace-nav button { min-height:44px; padding:8px 15px; border:1px solid rgba(251,243,223,.35); border-radius:4px; color:var(--paper); background:rgba(68,45,22,.22); font-weight:700; cursor:pointer; } .workspace-nav button[aria-selected="true"] { color:var(--ink); background:var(--paper); border-color:var(--paper); } .workspace-nav .concept-dot { display:inline-block; width:7px; height:7px; margin-left:6px; border-radius:50%; background:var(--yellow); vertical-align:2px; }
+  .context-strip { display:flex; flex-wrap:wrap; align-items:center; gap:7px 12px; margin-bottom:14px; color:#49321c; font-size:12px; }
+  .demo-guide { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:0; margin-bottom:15px; overflow:hidden; } .demo-guide div { padding:12px 14px; border-right:1px dashed var(--line); } .demo-guide div:last-child { border-right:0; } .demo-guide strong { display:block; font-size:12px; } .demo-guide span { display:block; margin-top:3px; color:var(--muted); font-size:10.5px; }
+  .board-grid { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:12px; align-items:start; } .board-column { padding:12px; background:rgba(251,243,223,.32); } .board-column h2 { margin-bottom:10px; color:#49321c; font:700 16px var(--hand); }
+  .task-card { margin-top:9px; padding:12px; background:var(--paper); } .task-card:first-of-type { margin-top:0; } .task-open { width:100%; padding:0; border:0; background:transparent; text-align:left; cursor:pointer; } .task-open strong { display:block; font-size:13px; overflow-wrap:anywhere; } .task-open small { display:block; margin-top:5px; color:var(--muted); font-size:10.5px; } .task-card .actions { margin-top:8px; }
+  .workspace-return { margin-bottom:10px; }
+  .step-output { margin-top:8px; } .step-output summary { min-height:40px; padding:6px 9px; border:1px solid var(--line); border-radius:4px; color:var(--blue); background:rgba(56,107,130,.05); font-weight:700; cursor:pointer; } .step-output pre { margin-top:7px; padding:11px; border-radius:4px; color:#f7f0df; background:#3e382f; font:11px/1.6 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; }
+  .followup-list { margin-top:8px; list-style:none; } .followup-list li { padding:7px 0; border-top:1px dashed var(--line); color:var(--muted); font-size:11px; }
+  .round-list { display:grid; gap:9px; margin:14px 0; } .round-card { border:1px solid var(--line); border-radius:4px; background:#fffaf0; } .round-card summary { min-height:44px; padding:10px 12px; color:var(--ink); font-weight:750; cursor:pointer; } .round-card[open] summary { background:var(--yellow); } .round-body { padding:12px; } .round-route { margin:8px 0; padding:8px 10px; border-left:3px solid var(--blue); color:var(--muted); background:rgba(56,107,130,.06); font-size:11px; }
+  .message { margin-top:8px; padding:10px 12px; border:1px solid var(--line); border-radius:5px; } .message strong { display:block; margin-bottom:4px; font-size:11px; } .message p { color:var(--muted); font-size:12px; white-space:pre-wrap; } .message.user { margin-left:18px; background:var(--yellow); } .message.agent { margin-right:18px; background:var(--blue-note); }
+  .continue-options { margin:8px 0; } .continue-options summary { min-height:40px; padding:7px 9px; border:1px dashed var(--line); color:var(--blue); cursor:pointer; }
+  .conversation-panel { background:#fffaf0; } .round-card.latest { border-color:rgba(47,111,73,.45); box-shadow:2px 3px 0 rgba(47,111,73,.08); } .round-latest-head { padding:10px 12px; border-bottom:1px dashed var(--line); background:var(--yellow); font-weight:750; }
+  .history-rounds { margin-top:12px; } .history-rounds>summary { min-height:44px; padding:10px 12px; border:1px dashed var(--line); border-radius:4px; color:var(--muted); background:var(--paper-deep); cursor:pointer; } .history-rounds[open]>summary { color:var(--ink); background:var(--yellow); }
+  @media(max-width:980px) { .board-grid { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+  @media(max-width:680px) { .demo-guide,.board-grid { grid-template-columns:minmax(0,1fr); } .demo-guide div { border-right:0; border-bottom:1px dashed var(--line); } }
+  .badge { display:inline-flex; align-items:center; width:max-content; padding:1px 7px; border:1px solid currentColor; border-radius:999px; font-size:10px; font-weight:750; line-height:1.6; } .badge.current { color:var(--sage); background:rgba(226,237,207,.68); } .badge.concept { color:var(--amber); background:rgba(255,241,160,.65); border-style:dashed; } .badge.draft { color:var(--muted); background:rgba(251,243,223,.5); } .badge.danger { color:#913d31; background:#f3dfd4; }
+  .layout { display:grid; grid-template-columns:minmax(0,1.65fr) minmax(280px,.72fr); gap:16px; align-items:start; } .layout>*,.stack>* { min-width:0; } .stack { display:grid; gap:14px; }
+  .panel { padding:19px 20px; } .panel-head { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; margin-bottom:14px; } .panel-head h2,.panel-head h3 { font:700 20px/1.3 var(--hand); text-wrap:balance; } .panel-head p { margin-top:3px; color:var(--muted); font-size:11.5px; } .panel-title { font:700 20px/1.3 var(--hand); }
+  .muted { color:var(--muted); } .small { font-size:12px; } .tiny { font-size:11px; } .mono { font-family:var(--mono); }
+  .actions { display:flex; flex-wrap:wrap; gap:8px; } .actions.vertical { display:grid; } .actions.vertical .btn { width:100%; }
+  .btn { min-height:44px; padding:8px 13px; border:1px solid var(--line); border-radius:4px; background:transparent; font-weight:700; cursor:pointer; } .btn:hover { background:rgba(200,152,102,.1); } .btn.primary { border-color:#23633e; color:#fffdf5; background:var(--sage); } .btn.primary:hover { background:#256840; } .btn.secondary { border-color:rgba(56,107,130,.5); color:var(--blue); background:rgba(56,107,130,.06); } .btn.ghost { color:var(--muted); } .btn.danger { color:#913d31; border-color:rgba(145,61,49,.4); } .btn.text { min-height:36px; padding:4px 7px; border-color:transparent; color:var(--blue); }
+  .action-panel { position:sticky; top:14px; } .action-panel .btn.primary { width:100%; } .action-note { margin:11px 0; padding:11px 12px; border-left:3px solid var(--blue); color:var(--muted); background:rgba(56,107,130,.07); font-size:12px; } .action-note strong { color:var(--ink); }
+  .divider { margin:14px 0; border-top:1px dashed var(--line); } .task-title { overflow-wrap:anywhere; } .task-meta { display:flex; flex-wrap:wrap; gap:6px 11px; margin-top:5px; color:var(--muted); font-size:11px; }
+  .step-list { list-style:none; } .step-row { position:relative; display:grid; grid-template-columns:30px minmax(0,1fr) auto; gap:10px; align-items:center; min-height:66px; padding:9px 0; border-top:1px dashed var(--line); } .step-row:first-child { border-top:0; }
+  .step-state { display:grid; place-items:center; width:26px; height:26px; border:1px solid var(--line); border-radius:50%; color:var(--muted); background:var(--paper-deep); font:700 10px var(--mono); } .step-row.succeeded .step-state { color:white; background:var(--sage); border-color:var(--sage); } .step-row.running .step-state,.step-row.waiting .step-state { color:white; background:var(--amber); border-color:var(--amber); } .step-row.failed .step-state { color:white; background:var(--pin); border-color:var(--pin); }
+  .step-copy strong { display:block; font-size:13px; } .step-copy span { display:block; margin-top:2px; color:var(--muted); font-size:11px; }
+  .role-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:11px; } .role-card { padding:14px; border:1px solid var(--line); border-radius:4px; background:#fffaf0; text-align:left; cursor:pointer; } .role-card:hover { border-color:rgba(87,63,34,.58); } .role-card.archived { opacity:.58; }
+  .role-card-head { display:flex; align-items:flex-start; gap:9px; } .role-avatar { display:grid; place-items:center; flex:none; width:34px; height:34px; border:1px solid rgba(56,107,130,.4); border-radius:50%; color:var(--blue); background:var(--blue-note); font:700 15px var(--hand); } .role-card h3 { font-size:14px; } .role-card p { margin-top:8px; color:var(--muted); font-size:11.5px; line-height:1.55; }
+  .chips { display:flex; flex-wrap:wrap; gap:5px; margin-top:8px; } .chip { display:inline-flex; align-items:center; max-width:100%; padding:2px 7px; border:1px solid var(--line); border-radius:999px; color:var(--muted); background:rgba(255,255,255,.4); font-size:10px; overflow-wrap:anywhere; } .chip.button { min-height:32px; cursor:pointer; } .chip.risk { color:#913d31; border-color:rgba(145,61,49,.4); background:#f3dfd4; }
+  .list { list-style:none; } .list-row { display:flex; justify-content:space-between; align-items:center; gap:12px; padding:11px 0; border-top:1px dashed var(--line); } .list-row:first-child { border-top:0; } .list-row strong { display:block; font-size:13px; } .list-row small { display:block; margin-top:2px; color:var(--muted); font-size:11px; } .list-row .row-main { min-width:0; } .list-row .row-actions { display:flex; flex-wrap:wrap; justify-content:flex-end; gap:6px; }
+  .flow-layout { display:grid; grid-template-columns:235px minmax(0,1fr); gap:15px; } .flow-list { display:grid; gap:7px; } .flow-choice { width:100%; min-height:64px; padding:10px 11px; border:1px solid transparent; border-radius:4px; background:transparent; text-align:left; cursor:pointer; } .flow-choice[aria-pressed="true"] { border-color:var(--line); background:var(--yellow); } .flow-choice strong { display:block; font-size:13px; } .flow-choice small { display:block; margin-top:3px; color:var(--muted); font-size:10px; }
+  .flow-step { position:relative; padding:10px 0 10px 28px; border-top:1px dashed var(--line); } .flow-step:first-child { border-top:0; } .flow-step::before { content:""; position:absolute; top:15px; left:4px; width:9px; height:9px; border-radius:50%; background:var(--blue); } .flow-step.approval::before { background:var(--amber); } .flow-step.system::before { background:var(--muted); } .flow-step strong { display:block; font-size:13px; } .flow-step p { margin-top:3px; color:var(--muted); font-size:11px; } .io { margin-top:5px; color:var(--blue); font:10px var(--mono); overflow-wrap:anywhere; }
+  .subnav { display:flex; flex-wrap:wrap; gap:6px; margin-bottom:14px; } .subnav button { min-height:40px; padding:7px 11px; border:1px solid var(--line); border-radius:4px; background:transparent; cursor:pointer; } .subnav button[aria-selected="true"] { background:var(--yellow); }
+  .form-grid { display:grid; grid-template-columns:1fr 1fr; gap:12px; } .field { min-width:0; margin-bottom:12px; } .field.wide { grid-column:1/-1; } .field label,.field-label { display:block; margin-bottom:5px; font-size:12px; font-weight:750; }
+  .field input,.field select,.field textarea { width:100%; min-height:44px; padding:9px 10px; border:1px solid rgba(87,63,34,.4); border-radius:4px; color:var(--ink); background:#fffaf0; } .field textarea { min-height:90px; resize:vertical; line-height:1.55; } .field textarea.code { min-height:155px; font:12px/1.55 var(--mono); } .field input[readonly] { color:var(--muted); background:var(--paper-deep); } .field-help { margin-top:4px; color:var(--muted); font-size:11px; }
+  .check { display:flex; align-items:center; gap:8px; min-height:44px; font-weight:650; cursor:pointer; } .check input { width:19px; height:19px; accent-color:var(--sage); }
+  .radio-card { display:flex; align-items:flex-start; gap:9px; min-height:54px; padding:10px; border:1px solid var(--line); border-radius:4px; background:rgba(255,255,255,.35); cursor:pointer; } .radio-card:has(input:checked) { background:var(--yellow); } .radio-card input { flex:none; width:18px; height:18px; margin-top:2px; accent-color:var(--sage); } .radio-card strong { display:block; font-size:12px; } .radio-card small { display:block; margin-top:2px; color:var(--muted); font-size:10.5px; }
+  .preview { margin-top:12px; padding:12px; border:1px dashed var(--line); border-radius:4px; background:var(--paper-deep); } .preview strong { display:block; } .preview p { margin-top:4px; color:var(--muted); font-size:11px; }
+  .command { padding:12px; border-radius:4px; color:#f7f0df; background:#3e382f; font:11px/1.6 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; }
+  .notice { margin:11px 0; padding:11px 12px; border-left:3px solid var(--amber); color:var(--muted); background:rgba(255,241,160,.35); font-size:12px; } .notice.success { border-color:var(--sage); background:rgba(47,111,73,.07); } .notice.danger { border-color:var(--pin); background:rgba(201,67,50,.07); }
+  .diff { padding:12px; border:1px dashed var(--line); background:var(--paper-deep); font:11px/1.7 var(--mono); } .diff .add { color:#23633e; } .diff .remove { color:#913d31; }
+  .tabs { display:flex; flex-wrap:wrap; gap:5px; margin-bottom:14px; } .tabs button { min-height:40px; padding:7px 11px; border:1px solid var(--line); border-radius:4px; background:transparent; cursor:pointer; } .tabs button[aria-selected="true"] { background:var(--yellow); }
+  dialog { width:min(900px,calc(100vw - 34px)); max-height:calc(100dvh - 34px); padding:0; border:1px solid var(--line); border-radius:5px; color:var(--ink); background:var(--paper); box-shadow:0 24px 70px rgba(45,29,14,.42); overflow:auto; } dialog.wide { width:min(1060px,calc(100vw - 34px)); } dialog::backdrop { background:rgba(45,29,14,.6); }
+  .dialog-head { position:static; top:auto; z-index:3; display:flex; justify-content:space-between; align-items:flex-start; gap:14px; padding:17px 19px 13px; border-bottom:1px dashed var(--line); background:var(--paper); } .dialog-head h2 { font:700 22px/1.3 var(--hand); } .dialog-head p { margin-top:3px; color:var(--muted); font-size:11px; }
+  .close-dialog { display:grid; place-items:center; flex:none; width:44px; height:44px; border:1px solid var(--line); border-radius:50%; background:transparent; font-size:22px; cursor:pointer; } .dialog-body { padding:18px 19px; }
+  .dialog-actions { position:static; bottom:auto; z-index:3; display:flex; justify-content:flex-end; flex-wrap:wrap; gap:8px; padding:12px 19px calc(12px + env(safe-area-inset-bottom)); border-top:1px dashed var(--line); background:var(--paper); } .dialog-actions .note { align-self:center; margin-right:auto; color:var(--muted); font-size:11px; }
+  .init-grid { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:11px; } .init-card { padding:15px; border:1px solid var(--line); border-radius:4px; background:#fffaf0; } .init-card h3 { font-size:14px; } .init-card p { min-height:56px; margin:6px 0 12px; color:var(--muted); font-size:11px; }
+  .memory-file { padding:10px 11px; border:1px solid var(--line); border-radius:4px; background:#fffaf0; } .memory-file+.memory-file { margin-top:8px; } .memory-file strong { display:block; font-size:12px; } .memory-file small { color:var(--muted); }
+  .toast { position:fixed; right:18px; bottom:18px; z-index:100; max-width:min(430px,calc(100vw - 32px)); padding:12px 15px; border:1px solid var(--line); border-radius:4px; background:var(--yellow); box-shadow:0 5px 20px rgba(68,45,22,.3); opacity:0; pointer-events:none; transform:translateY(8px); transition:opacity 150ms ease,transform 150ms ease; } .toast.visible { opacity:1; transform:translateY(0); }
+  .empty { padding:22px 14px; border:1px dashed var(--line); color:var(--muted); text-align:center; } .footer { margin-top:18px; color:#49321c; font-size:11px; line-height:1.7; text-align:center; } noscript { display:block; padding:16px; background:var(--yellow); }
+  @media(max-width:980px) { .layout { grid-template-columns:minmax(0,1fr); } .action-panel { position:static; } .flow-layout { grid-template-columns:minmax(0,1fr); } .flow-list { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+  @media(max-width:680px) { body { padding:16px 11px 38px; font-size:13px; } .masthead { display:block; } h1 { font-size:26px; } .project-chip { margin-top:11px; text-align:left; } .journey { grid-template-columns:minmax(0,1fr); } .journey button { min-height:52px; border-right:0; border-bottom:1px dashed var(--line); } .journey button:last-child { border-bottom:0; } .journey small { display:none; } .workspace-nav { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); } .workspace-nav button { padding:8px 9px; } .panel { padding:16px 13px; } .panel-head { display:block; } .panel-head .actions { margin-top:10px; } .role-grid,.form-grid,.init-grid { grid-template-columns:minmax(0,1fr); } .flow-list { grid-template-columns:minmax(0,1fr); } .list-row { display:block; } .list-row .row-actions { justify-content:flex-start; margin-top:8px; } .step-row { grid-template-columns:28px minmax(0,1fr); } .step-row>.btn,.step-row>.badge { grid-column:2; width:max-content; } dialog,dialog.wide { width:calc(100vw - 18px); max-height:calc(100dvh - 18px); } .dialog-head { position:static; padding:15px; } .dialog-body { padding:15px; } .dialog-actions { position:static; padding:12px 15px calc(12px + env(safe-area-inset-bottom)); } .dialog-actions .note { width:100%; margin:0 0 4px; } .dialog-actions .btn { flex:1 1 130px; } .field.wide { grid-column:auto; } }
+  @media(prefers-reduced-motion:reduce) { html { scroll-behavior:auto; } .toast { transition:none; } }
+  .drawer-layout { grid-template-columns:minmax(0,1fr) minmax(340px,.9fr); }
+  @media(max-width:980px) { .drawer-layout { grid-template-columns:minmax(0,1fr); } }
+</style>
+</head>
+<body>
+<a class="skip-link" href="#board">跳到任务看板</a>
+<div class="shell">
+  <div class="backlink">Taskpin · 自包含静态演示</div>
+  <header class="masthead"><div><div class="eyebrow">TASKPIN · ORIGINAL BOARD</div><h1>Taskpin 任务看板</h1><p>Agent 团队嵌入原看板：配置在设置里，任务仍在这里创建，执行、结果与上下文仍点开原任务查看。</p></div><div class="actions"><button class="btn secondary" data-action="enter-team" type="button">⚙ 设置 · Agent 团队</button><button class="btn primary" data-action="open-new-task" type="button">＋ 新建任务</button></div></header>
+  <section class="paper demo-guide" aria-label="Agent 团队使用顺序"><div><strong>1. 先维护团队</strong><span>设置 → Agent 团队：角色、规则、流程</span></div><div><strong>2. 在原看板新建任务</strong><span>新建弹窗里选择流程，创建并开始</span></div><div><strong>3. 点原任务卡片</strong><span>输出直接展开；可补充意见并多轮调整</span></div><div><strong>4. 验收后再沉淀</strong><span>原任务详情里保存模板或申请部署</span></div></section>
+  <div class="context-strip"><span class="badge current">当前已有</span><span class="badge concept">产品设想</span><span id="team-version">团队 v6 · 5 个角色 · 4 条流程</span><span>没有独立工作台，只有原看板 + 设置页 + 任务详情。</span></div>
+  <main id="board" class="board-grid" aria-label="原任务看板"></main><noscript>此完整交互 demo 需要启用 JavaScript。</noscript>
+  <footer class="footer">所有操作只改变本页静态示例，不写入真实看板。Agent 团队是原任务流程的可选增强；done 只能由用户验收。</footer>
+</div>
+<dialog id="workspace-dialog" class="wide" aria-labelledby="workspace-dialog-title"></dialog><dialog id="task-dialog" aria-labelledby="task-dialog-title"></dialog><dialog id="role-dialog" class="wide" aria-labelledby="role-dialog-title"></dialog><dialog id="flow-dialog" class="wide" aria-labelledby="flow-dialog-title"></dialog><dialog id="generic-dialog" aria-labelledby="generic-dialog-title"></dialog><div class="toast" id="toast" role="status" aria-live="polite"></div>
+<script>
+  const $=(s,r=document)=>r.querySelector(s), $$=(s,r=document)=>[...r.querySelectorAll(s)];
+  const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const clone=v=>JSON.parse(JSON.stringify(v)); let toastTimer;
+  function toast(m){clearTimeout(toastTimer);const e=$('#toast');e.textContent=m;e.classList.add('visible');toastTimer=setTimeout(()=>e.classList.remove('visible'),3400)}
+  function openDialog(id,html){const d=$('#'+id);d.innerHTML=html;if(!d.open)d.showModal()}
+  function closeDialog(id){$('#'+id).close()}
+  function dialogHead(id,title,subtitle){return `<div class="dialog-head"><div><h2 id="${id}-title">${esc(title)}</h2><p>${esc(subtitle)}</p></div><button class="close-dialog" type="button" data-action="close-dialog" data-dialog="${id}" aria-label="关闭">×</button></div>`}
+  function dialogFoot(buttons,note=''){return `<div class="dialog-actions">${note?`<span class="note">${esc(note)}</span>`:''}${buttons}</div>`}
+  function typeName(t){return ({role:'角色',approval:'审批',system:'系统'})[t]||t}
+  function statusName(s){return ({ready:'待开始',running:'执行中',waiting:'等待审批',completed:'已完成',failed:'失败',stopped:'已停止',pending:'待批准',approved:'已通过',rejected:'已拒绝',rollback:'已回滚'})[s]||s}
+  function badge(text,kind='current'){return `<span class="badge ${kind}">${esc(text)}</span>`}
+  const roles=[
+    {key:'pm',name:'产品经理',short:'需',agent:'kimi',model:'项目默认模型',permission:'read-only',enabled:true,archived:false,description:'澄清目标、约束与验收标准，不修改代码。',capabilities:['repo_read','artifact_write'],inputs:['任务描述','用户评论'],outputs:['结构化需求','验收标准'],rules:'1. 缺少验收标准时先提问\n2. 参考 CODEMAP 与历史任务\n3. 输出可验证的需求',soul:'谨慎、善于追问，不替用户猜测需求。',memory:'- 验收标准必须可逐条验证\n- 详见 projects/requirements.md',versions:3,usedBy:['新功能交付']},
+    {key:'architect',name:'架构师',short:'架',agent:'codex',model:'项目默认模型',permission:'read-only',enabled:true,archived:false,description:'输出技术方案、模块边界与设计取舍。',capabilities:['repo_read','system_design'],inputs:['结构化需求','现有代码'],outputs:['设计决策','取舍理由'],rules:'1. 先读相关代码\n2. 记录设计决策与取舍\n3. 不直接修改业务代码',soul:'克制、重视简单与长期维护。',memory:'- 优先复用现有 runner\n- 详见 architecture/decisions.md',versions:2,usedBy:['新功能交付']},
+    {key:'dev',name:'开发工程师',short:'开',agent:'codex',model:'项目默认模型',permission:'workspace-write',enabled:true,archived:false,description:'按确认的需求实现、自测并提交可审查代码。',capabilities:['repo_read','repo_write','artifact_write'],inputs:['验收标准','设计决策'],outputs:['代码提交','自测摘要'],rules:'1. 用户明确开工后才修改代码\n2. 遵循项目开发规范\n3. 交付提交号与自测结果',soul:'务实、最小改动、先验证再交付。',memory:'- 不自行部署或置 done\n- 详见 dev/worklog.md',versions:5,usedBy:['新功能交付','Bug 修复','紧急 Hotfix']},
+    {key:'tester',name:'测试工程师',short:'测',agent:'kimi',model:'项目默认模型',permission:'workspace-write',enabled:true,archived:false,description:'独立复现和验证，输出可重复的测试报告。',capabilities:['repo_read','test_execution','artifact_write'],inputs:['验收标准','代码提交'],outputs:['测试用例','验证报告'],rules:'1. 根据验收标准设计用例\n2. 记录命令、预期与实际\n3. 失败带报告交回开发',soul:'独立、怀疑、重视证据。',memory:'- 先复现再修复\n- 详见 testing/regression.md',versions:4,usedBy:['新功能交付','Bug 修复','只跑测试']},
+    {key:'release',name:'发布工程师',short:'发',agent:'reasonix',model:'项目默认模型',permission:'danger-full-access',enabled:false,archived:false,description:'仅在独立批准后执行白名单部署并检查健康状态。',capabilities:['repo_read','production_deploy'],inputs:['已验收版本','发布批准'],outputs:['部署报告','回滚信息'],rules:'1. 每次生产发布前必须批准\n2. 只执行 environments.json 白名单\n3. 记录健康检查与回滚',soul:'谨慎、可回滚优先。',memory:'- 密钥永不写入报告\n- 详见 deploy/checklist.md',versions:2,usedBy:['新功能交付','紧急 Hotfix']}
+  ];
+  const flows=[
+    {key:'feature',name:'新功能交付',status:'enabled',origin:'current',description:'需求澄清 → 开工批准 → 开发 → 独立验证 → 用户验收。',steps:[{key:'pm',type:'role',title:'澄清需求',roleKey:'pm',inputs:['用户想法'],outputs:['结构化需求','验收标准'],onFailure:''},{key:'architect',type:'role',title:'技术设计',roleKey:'architect',inputs:['结构化需求'],outputs:['设计决策'],onFailure:''},{key:'start',type:'approval',title:'确认开工',roleKey:'',inputs:['设计决策'],outputs:['开工批准'],onFailure:''},{key:'dev',type:'role',title:'开发实现',roleKey:'dev',inputs:['开工批准','验收标准'],outputs:['代码提交','自测摘要'],onFailure:''},{key:'test',type:'role',title:'独立验证',roleKey:'tester',inputs:['代码提交','验收标准'],outputs:['验证报告'],onFailure:'dev'},{key:'review',type:'approval',title:'用户验收',roleKey:'',inputs:['验证报告'],outputs:['验收结论'],onFailure:''}]},
+    {key:'bug',name:'Bug 修复',status:'enabled',origin:'current',description:'测试先复现，开发再修复，测试独立回归，最后用户验收。',steps:[{key:'reproduce',type:'role',title:'复现缺陷',roleKey:'tester',inputs:['Bug 报告'],outputs:['复现记录','回归用例'],onFailure:''},{key:'fix',type:'role',title:'定位与修复',roleKey:'dev',inputs:['复现记录','回归用例'],outputs:['修复提交','根因摘要'],onFailure:''},{key:'regression',type:'role',title:'回归验证',roleKey:'tester',inputs:['修复提交','回归用例'],outputs:['回归报告'],onFailure:'fix'},{key:'review',type:'approval',title:'用户验收',roleKey:'',inputs:['回归报告'],outputs:['验收结论'],onFailure:''}]},
+    {key:'hotfix',name:'紧急 Hotfix',status:'draft',origin:'current',description:'缩短需求路径但保留验证和发布审批；草稿不可发起。',steps:[{key:'triage',type:'role',title:'确认影响',roleKey:'dev',inputs:['故障报告'],outputs:['影响判断'],onFailure:''},{key:'fix',type:'role',title:'紧急修复',roleKey:'dev',inputs:['影响判断'],outputs:['修复提交'],onFailure:''},{key:'verify',type:'role',title:'紧急回归',roleKey:'tester',inputs:['修复提交'],outputs:['回归报告'],onFailure:'fix'},{key:'release',type:'approval',title:'批准发布',roleKey:'',inputs:['回归报告'],outputs:['发布批准'],onFailure:''}]},
+    {key:'test-only',name:'只跑测试',status:'enabled',origin:'current',description:'不修改业务代码，只准备环境、执行验证并归档报告。',steps:[{key:'prepare',type:'system',title:'准备验证环境',roleKey:'',inputs:['当前代码版本'],outputs:['环境快照'],onFailure:''},{key:'verify',type:'role',title:'执行验证',roleKey:'tester',inputs:['环境快照'],outputs:['验证报告'],onFailure:''},{key:'report',type:'system',title:'归档测试报告',roleKey:'',inputs:['验证报告'],outputs:['任务交付记录'],onFailure:''}]}
+  ];
+  const state={view:'deliver',journeyStep:1,teamVersion:6,teamDraft:false,highRiskDraft:false,teamTab:'roles',selectedFlow:'bug',roleTab:'overview',currentRole:'tester',roleCapability:'',task:{title:'手机端评论不刷新',flowKey:'bug',status:'completed',accepted:true,current:3,retries:0,steps:[]},routines:[{id:1,name:'每日回归检查',flowKey:'test-only',frequency:'工作日 09:30',prompt:'运行核心回归并汇总异常',enabled:true,locked:false,budget:2,history:['12-08 09:30 · 已处理','12-07 09:30 · 已处理']},{id:2,name:'连续失败暂停示例',flowKey:'bug',frequency:'每小时',prompt:'复现线上问题',enabled:false,locked:true,budget:1,history:['12-08 08:00 · 连续失败 3 次，已自动暂停']}],inbox:[{id:1,roleKey:'tester',text:'@测试工程师 请复核手机端回归报告',status:'待处理',source:'任务 #342'},{id:2,roleKey:'dev',text:'开发交付已写入任务描述',status:'已处理',source:'流程接棒'}],wakePolicy:'mentions',round:1,followups:[],rounds:[{id:1,prompt:'修复手机端评论不刷新',route:'完整 Bug 流程：测试复现 → 开发修复 → 测试回归 → 用户审核',status:'已验收',response:'复现记录、修复提交和回归报告均已交付。',output:'测试工程师：已复现并记录\n开发工程师：已修复并自测\n测试工程师：回归通过，提交用户验收'}],routineId:3,inboxId:3,deployment:{status:'idle',environment:'staging',commandKey:'deploy',version:'v1.4.0',report:null}};
+  function roleBy(key){return roles.find(r=>r.key===key)} function flowBy(key){return flows.find(f=>f.key===key)} function currentFlow(){return flowBy(state.task.flowKey)}
+  function resetTaskSteps(status='ready'){const flow=currentFlow();state.task.steps=flow.steps.map((step,index)=>({...clone(step),state:status==='completed'?'succeeded':index===0&&status==='running'?'running':'pending',output:`[${step.title}]\n角色：${step.roleKey?roleBy(step.roleKey)?.name:typeName(step.type)}\n输入：${step.inputs.join('、')}\n输出：${step.outputs.join('、')}\n结果：${status==='completed'?'已完成并写回看板':'等待执行'}`}));state.task.status=status;state.task.accepted=status==='completed';state.task.current=status==='completed'?flow.steps.length-1:0;state.task.retries=0}
+  resetTaskSteps('completed');
+  function renderBoard() {
+    const task = state.task;
+    const flow = currentFlow();
+    const currentStep = task.steps[task.current];
+    const column = task.accepted ? 'done' : ['completed', 'waiting'].includes(task.status) ? 'review' : task.status === 'running' ? 'progress' : 'todo';
+    const active = `<article class="paper task-card"><button class="task-open" data-action="open-current-task" type="button"><span class="badge ${task.accepted ? 'current' : 'draft'}">${task.accepted ? '已验收' : statusName(task.status)}</span><strong>${esc(task.title)}</strong><small>${esc(flow.name)} · ${task.accepted ? '流程已验收' : currentStep?.roleKey ? esc(roleBy(currentStep.roleKey)?.name) : task.status === 'ready' ? '等待开始' : '人工审批节点'}</small><small>点击打开原任务详情</small></button><div class="actions"><button class="btn text" data-action="show-context" type="button">执行过程 / 上下文</button></div></article>`;
+    const columns = [
+      ['todo', '待办', ['整理下周计划']],
+      ['progress', '进行中', ['修复登录样式']],
+      ['review', '待验收', ['更新项目说明']],
+      ['done', '已完成', ['历史任务示例']]
+    ];
+    $('#board').innerHTML = columns.map(([key, title, examples]) => `<section class="paper board-column" data-column="${key}"><h2>${title}</h2>${examples.map((name) => `<article class="paper task-card"><strong>${name}</strong><small class="muted">普通任务 · 通用 Agent</small></article>`).join('')}${column === key ? active : ''}</section>`).join('');
+    $('#team-version').textContent = `团队 v${state.teamVersion} · ${roles.filter((r) => !r.archived).length} 个角色 · ${flows.length} 条流程${state.teamDraft ? ' · 有草稿' : ''}`;
+  }
+  function setView(view) {
+    state.view = view;
+    const meta = {
+      deliver: ['任务详情 · ' + state.task.title, '原看板任务详情：流程、结果、输出和上下文都在这里'],
+      team: ['设置 · Agent 团队', '只在这里维护角色、规则与团队版本'],
+      flows: ['流程模板', '从设置进入；选择流程后仍回原看板新建任务'],
+      automation: ['自动化 · Routine', '从流程模板进入；定时复用已确认路线'],
+      deploy: ['受控部署', '从原任务详情发起；批准与报告都关联原任务']
+    }[view];
+    openDialog('workspace-dialog', `${dialogHead('workspace-dialog', meta[0], meta[1])}<div id="workspace"></div>`);
+    renderWorkspace();
+    renderBoard();
+  }
+  function renderWorkspace(){if(state.view==='deliver')renderDeliver();else if(state.view==='team')renderTeam();else if(state.view==='flows')renderFlows();else if(state.view==='automation')renderAutomation();else if(state.view==='deploy')renderDeploy()}
+  function renderTaskSteps() {
+    return state.task.steps.map((step, index) => {
+      const stateName = ({ succeeded: '已完成', running: '执行中', waiting: '等你批准', failed: '失败', pending: '等待' })[step.state] || step.state;
+      const displayState = step.reused ? '复用上轮交付' : stateName;
+      const open = index === state.task.current || step.state === 'failed';
+      return `<li class="step-row ${step.state}"><span class="step-state">${step.state === 'succeeded' ? '✓' : index + 1}</span><div class="step-copy"><strong>${esc(step.title)}</strong><span>${step.roleKey ? `${esc(roleBy(step.roleKey)?.name)} · ${esc(roleBy(step.roleKey)?.agent)}` : `${typeName(step.type)}节点 · 不启动 Agent`} · ${displayState}</span><details class="step-output" ${open ? 'open' : ''}><summary>本步输出（展开 / 收起）</summary><pre>${esc(step.output)}</pre></details></div></li>`;
+    }).join('');
+  }
+  function renderTaskActions(){const task=state.task;let primary='',note='';if(task.status==='ready'){primary='<button class="btn primary" data-action="start-task" type="button">开始流程</button>';note='启动时冻结流程、角色和规则快照。'}else if(task.status==='running'){primary='<button class="btn primary" data-action="complete-step" type="button">模拟本步成功</button><button class="btn secondary" data-action="fail-step" type="button">模拟失败</button><button class="btn ghost" data-action="stop-task" type="button">停止</button>';note='逐步观察角色接棒；失败时按 on_failure 回退，最多自动 2 次。'}else if(task.status==='waiting'){primary='<button class="btn primary" data-action="approve-step" type="button">批准并继续</button><button class="btn ghost" data-action="stop-task" type="button">停止流程</button>';note='人工节点不启动 Agent，只有用户批准才能继续。'}else if(task.status==='completed'){if(task.accepted){primary='<button class="btn primary" data-action="open-template" type="button">保存为流程/团队模板</button><button class="btn secondary" data-action="go-deploy" type="button">申请受控部署</button>';note='<strong>已验收任务：</strong>可提取角色与流程草案；AI 只提供建议，发布由用户确认。'}else{primary='<button class="btn primary" data-action="accept-task" type="button">确认验收任务</button><button class="btn secondary" data-action="open-template" type="button" disabled>验收后可保存模板</button><button class="btn ghost" data-action="go-deploy" type="button">申请受控部署</button>';note='先由用户验收，再开放团队模板沉淀。'}state.journeyStep=Math.max(state.journeyStep,3)}else{primary='<button class="btn primary" data-action="retry-task" type="button">从当前步骤重试</button><button class="btn secondary" data-action="start-task" type="button">从头开始</button>';note='已完成步骤保留。也可以选择任意步骤查看输出，从此步重试。'}return `<section class="paper panel action-panel"><div class="panel-head"><div><h3>下一步该做什么</h3><p>主操作只放在这里</p></div></div><div class="actions vertical">${primary}</div><div class="action-note">${note}</div><div class="divider"></div><div class="actions vertical"><button class="btn ghost" data-action="open-new-task" type="button">＋ 新建任务</button>${['failed','stopped'].includes(task.status)?'<button class="btn ghost" data-action="retry-first-step" type="button">从第 1 步重试</button>':''}</div>${renderFollowupPanel()}<div class="field" style="margin-top:14px"><label for="demo-task-state">切换演示现场</label><select id="demo-task-state" data-action="demo-task-state"><option value="completed" ${task.status==='completed'?'selected':''}>已验收任务（可生成团队模板）</option><option value="running" ${task.status==='running'?'selected':''}>执行中任务（可模拟接棒）</option><option value="waiting" ${task.status==='waiting'?'selected':''}>等待人工审批</option><option value="failed" ${task.status==='failed'?'selected':''}>失败任务（可重试）</option></select></div></section>`}
+  function renderRoundTimeline() {
+    const latest = currentRound();
+    const history = state.rounds.slice(0, -1).reverse();
+    const body = (round) => `<div class="round-body"><div class="message user"><strong>你 · 用户输入</strong><p>${esc(round.prompt)}</p></div><div class="round-route"><strong>本轮路线：</strong>${esc(round.route)}</div><div class="message agent"><strong>Agent / 角色答复</strong><p>${esc(round.response)}</p><div class="command" style="margin-top:8px">${esc(round.output)}</div></div></div>`;
+    return `<section class="paper panel conversation-panel" aria-label="多轮对话记录"><div class="panel-head"><div><h3>多轮对话</h3><p>最新一轮置顶；历史轮次统一折叠</p></div>${badge(`共 ${state.rounds.length} 轮`, 'draft')}</div><article class="round-card latest" data-round="${latest.id}"><div class="round-latest-head">最新一轮 · 第 ${latest.id} 轮 · ${esc(latest.status)}</div>${body(latest)}</article>${history.length ? `<details class="history-rounds"><summary>▸ 查看更早轮次 · ${history.length} 轮</summary><div class="round-list">${history.map((round) => `<details class="round-card" data-round="${round.id}"><summary>第 ${round.id} 轮 · ${esc(round.status)} · ${esc(round.route)}</summary>${body(round)}</details>`).join('')}</div></details>` : ''}</section>`;
+  }
+  function currentRound() { return state.rounds[state.rounds.length - 1]; }
+  function addRound(prompt, route, status, response, output) {
+    state.round += 1;
+    state.rounds.push({ id: state.round, prompt, route, status, response, output });
+    return currentRound();
+  }
+  function renderFollowupPanel() {
+    const waiting = state.task.status === 'waiting';
+    const options = `<details class="continue-options"><summary>继续方式（默认推荐最小重跑）</summary><div class="field" style="margin-top:9px"><label for="continue-mode">从哪里继续</label><select id="continue-mode"><option value="recommended">推荐路线：复用有效交付，最小重跑</option><option value="current">最后执行角色继续</option><option value="specified">指定步骤继续</option><option value="restart">从第一步重新执行</option></select></div><div class="field" id="continue-step-wrap" hidden><label for="continue-step">续跑起点（审批不可跳过）</label><select id="continue-step">${state.task.steps.map((step, index) => step.type === 'approval' ? '' : `<option value="${index}">${index + 1}. ${esc(step.title)}</option>`).join('')}</select></div><p class="field-help" id="round-route-preview">默认只重跑必要角色；仍有效的历史交付直接复用，人工审批不跳过。</p></details>`;
+    return `<div class="divider"></div><div class="field"><label for="followup-text">${waiting ? '审核意见与补充信息' : '下一轮需求 / 调整意见'}</label><textarea id="followup-text" placeholder="${waiting ? '例如：这个方案没有覆盖旧数据，请先补充迁移分析，再交回我审核…' : '例如：测试仍有问题，需要继续调整；或有新需求需要纳入…'}"></textarea></div>${waiting ? '' : options}<button class="btn secondary" data-action="send-followup" type="button">${waiting ? '提交意见并让 Agent 重新梳理' : '提交并继续对话'}</button><p class="field-help">第 ${state.round} 轮 · 输入会作为用户评论写回原任务。${waiting ? '只提交意见，不等于批准；Agent 梳理后会再次等待你审核。' : '完整输入、输出和续跑路线显示在右侧多轮对话。'}</p>`;
+  }
+  function renderDeliver(){const task=state.task,flow=currentFlow();renderBoard();$('#workspace').innerHTML=`<div class="layout drawer-layout"><section class="paper panel"><div class="panel-head"><div><span class="badge ${task.status==='completed'?'current':'draft'}">${task.status==='completed'&&task.accepted?'已验收':statusName(task.status)}</span><h2 class="task-title">${esc(task.title)}</h2><p>${esc(flow.name)} · task_workflows 与 role_runs 静态演示</p></div><span class="badge current">当前已有</span></div><div class="task-meta"><span>流程 ${flow.steps.length} 步</span><span>第 ${state.round} 轮</span><span>自动回退 ${task.retries}/2</span><span>快照：团队 v${state.teamVersion}</span><span>同项目串行</span></div><div class="notice"><strong>结果就在这个原任务里：</strong>流程步骤、评论、交付文档和验收意见都在此查看。<strong>上下文变动也在此查看：</strong>实时输出、上下文用量、压缩预警与系统评论，不需要去其他工作台。</div><button class="btn secondary" data-action="show-context" type="button">查看执行过程与上下文变动</button><h3>当前轮执行步骤</h3><ol class="step-list">${renderTaskSteps()}</ol></section><aside class="stack">${renderRoundTimeline()}${renderTaskActions()}</aside></div>`;$$('.journey [data-step]').forEach(b=>{if(Number(b.dataset.step)===state.journeyStep)b.setAttribute('aria-current','step');else b.removeAttribute('aria-current')})}
+  function renderRoleCards(){return roles.map(role=>`<button class="role-card ${role.archived?'archived':''}" type="button" data-action="open-role" data-role="${role.key}"><div class="role-card-head"><span class="role-avatar">${esc(role.short)}</span><div><h3>${esc(role.name)}</h3><span class="tiny muted">${role.archived?'已归档':role.enabled?'已启用':'已停用'} · ${esc(role.agent)} · ${esc(role.permission)}</span></div></div><p>${esc(role.description)}</p><div class="chips">${role.capabilities.slice(0,3).map(cap=>`<span class="chip ${cap==='production_deploy'?'risk':''}">${esc(cap)}</span>`).join('')}${role.capabilities.length>3?`<span class="chip">+${role.capabilities.length-3}</span>`:''}</div></button>`).join('')}
+  function renderInbox(){return `<section class="paper panel"><div class="panel-head"><div><h2>角色收件箱</h2><p>只唤醒被 @ 的角色，避免所有 Bot 同时回复</p></div>${badge('产品设想','concept')}</div><div class="form-grid"><div class="field"><label for="inbox-role">定向角色</label><select id="inbox-role">${roles.filter(r=>r.enabled&&!r.archived).map(r=>`<option value="${r.key}">${esc(r.name)}</option>`).join('')}</select></div><div class="field"><label for="wake-policy">普通消息唤醒策略</label><select id="wake-policy"><option value="all" ${state.wakePolicy==='all'?'selected':''}>全部消息</option><option value="mentions" ${state.wakePolicy==='mentions'?'selected':''}>仅 @ 提及</option><option value="muted" ${state.wakePolicy==='muted'?'selected':''}>免打扰（@ 仍可唤醒）</option></select></div><div class="field wide"><label for="inbox-text">消息内容</label><input id="inbox-text" value="请复核刚才的验证报告" maxlength="120"></div></div><button class="btn primary" type="button" data-action="send-inbox">发送到角色收件箱</button><button class="btn secondary" type="button" data-action="save-wake-policy">保存唤醒策略</button><div class="divider"></div><ul class="list">${state.inbox.map(item=>`<li class="list-row"><div class="row-main"><strong>${esc(roleBy(item.roleKey)?.name)} · ${esc(item.status)}</strong><small>${esc(item.text)} · ${esc(item.source)}</small></div><div class="row-actions">${item.status!=='已处理'?`<button class="btn text" data-action="process-inbox" data-id="${item.id}" type="button">标记已处理</button>`:''}</div></li>`).join('')}</ul></section>`}
+  function renderTeam(){$('#workspace').innerHTML=`<div class="subnav" role="tablist" aria-label="团队子视图"><button role="tab" data-action="team-tab" data-tab="roles" aria-selected="${state.teamTab==='roles'}">团队角色</button><button role="tab" data-action="team-tab" data-tab="inbox" aria-selected="${state.teamTab==='inbox'}">角色收件箱 ${badge('设想','concept')}</button></div>${state.teamTab==='inbox'?renderInbox():`<div class="layout"><section class="paper panel"><div class="panel-head"><div><h2>团队花名册</h2><p>点击角色卡片，再选择职责、规则、记忆或执行记录</p></div><div class="actions"><button class="btn secondary" data-action="open-init" type="button">初始化团队</button><button class="btn primary" data-action="add-role" type="button">＋ 新增角色</button></div></div><div class="role-grid">${renderRoleCards()}</div></section><aside class="paper panel action-panel"><div class="panel-head"><div><h3>团队变更</h3><p>修改先进入草稿，不直接发布</p></div></div><p class="small muted">当前版本：团队 v${state.teamVersion}${state.teamDraft?' · 有未发布草稿':''}</p><div class="action-note">角色新增/复制/启停/归档、能力标签、模型权限、ROLE.md 都收进各角色详情。这里只保留统一发布入口。</div><button class="btn primary" data-action="open-diff" type="button" ${state.teamDraft?'':'disabled'}>检查差异并发布</button><div class="divider"></div><button class="btn ghost" data-action="open-init" type="button">团队设计助手 / 复制预设 / 复制项目</button><button class="btn secondary" data-action="go-flows" type="button">查看流程模板</button></aside></div>`}`}
+
+  function renderFlows() {
+    const selected = flowBy(state.selectedFlow);
+    $('#workspace').innerHTML = `<section class="paper panel">
+      <div class="panel-head"><div><h2>流程模板</h2><p>先选一条流程查看；编辑和新建都收进弹窗</p></div><div class="actions"><button class="btn secondary" data-action="new-flow" type="button">＋ 新建流程</button><button class="btn primary" data-action="open-new-task" data-flow="${selected.key}" type="button" ${selected.status === 'draft' ? 'disabled' : ''}>用此流程创建任务</button></div></div>
+      <div class="flow-layout">
+        <div class="flow-list">${flows.map((flow) => `<button class="flow-choice" type="button" data-action="select-flow" data-flow="${flow.key}" aria-pressed="${flow.key === state.selectedFlow}"><strong>${esc(flow.name)}</strong><small>${flow.status === 'draft' ? '草稿' : '已启用'} · ${flow.steps.length} 步 · ${flow.origin === 'saved' ? '本次沉淀' : '项目配置'}</small></button>`).join('')}</div>
+        <div>
+          <div class="panel-head"><div><span class="badge ${selected.status === 'draft' ? 'draft' : selected.origin === 'saved' ? 'concept' : 'current'}">${selected.origin === 'saved' ? '本次保存的模板' : selected.status === 'draft' ? '草稿' : '当前已有'}</span><h3>${esc(selected.name)}</h3><p>${esc(selected.description)}</p></div><button class="btn ghost" data-action="edit-flow" data-flow="${selected.key}" type="button">编辑流程</button></div>
+          <div class="notice">流程规定“做什么、谁先谁后”，角色规定“谁来做”。步骤可固定角色，也可按能力分配；审批和系统节点不启动 Agent。</div><div class="actions workspace-return"><button class="btn secondary" data-action="open-routine" type="button">为流程创建 Routine</button><button class="btn ghost" data-action="enter-team" type="button">返回团队设置</button></div>
+          <ol>${selected.steps.map((step) => `<li class="flow-step ${step.type}"><strong>${esc(step.title)} ${badge(typeName(step.type), step.type === 'approval' ? 'concept' : 'draft')}</strong><p>${step.roleKey ? `角色：${esc(roleBy(step.roleKey)?.name || step.roleKey)}` : step.type === 'system' ? '服务端系统处理' : '等待用户决定'}${step.onFailure ? ` · 失败回退到 ${esc(step.onFailure)}` : ''}</p><div class="io">输入：${esc(step.inputs.join('、') || '—')}<br>输出：${esc(step.outputs.join('、') || '—')}</div></li>`).join('')}</ol>
+        </div>
+      </div>
+    </section>`;
+  }
+
+  function renderAutomation() {
+    $('#workspace').innerHTML = `<div class="layout">
+      <section class="paper panel">
+        <div class="panel-head"><div><h2>Routine 例行任务</h2><p>把已验证的流程按计划重复，而不是让 Agent 自行决定每天做什么</p></div><div class="actions"><button class="btn primary" data-action="open-routine" type="button">＋ 新建 Routine</button></div></div>
+        <span class="badge concept">产品设想</span>
+        <div class="notice">每个 Routine 绑定一条已确认流程。重复触发会合并；Host 离线只补最近一次；连续失败自动暂停。</div>
+        <ul class="list">${state.routines.map((routine) => `<li class="list-row"><div class="row-main"><strong>${esc(routine.name)} ${routine.locked ? '🔒' : ''}</strong><small>${esc(flowBy(routine.flowKey)?.name)} · ${esc(routine.frequency)} · 每日预算 ${routine.budget} 次</small><small>${routine.enabled ? '已启用' : '已暂停'} · 最近：${esc(routine.history[0] || '尚未运行')}</small></div><div class="row-actions"><button class="btn text" data-action="run-routine" data-id="${routine.id}" type="button">立即运行</button><button class="btn text" data-action="toggle-routine" data-id="${routine.id}" type="button" ${routine.locked ? 'disabled' : ''}>${routine.enabled ? '暂停' : '恢复'}</button><button class="btn text" data-action="lock-routine" data-id="${routine.id}" type="button">${routine.locked ? '解锁' : '锁定'}</button><button class="btn text" data-action="routine-history" data-id="${routine.id}" type="button">记录</button></div></li>`).join('')}</ul>
+      </section>
+      <aside class="paper panel action-panel">
+        <div class="panel-head"><div><h3>自动化护栏</h3><p>先控制预算，再开启重复执行</p></div></div>
+        <div class="field"><label for="automation-budget">每角色每日唤醒上限</label><input id="automation-budget" type="number" min="1" max="20" value="4"></div>
+        <div class="field"><label for="automation-dnd">免打扰时段</label><input id="automation-dnd" value="22:00 – 08:00"></div>
+        <button class="btn primary" data-action="save-automation-settings" type="button">保存自动化设置</button>
+        <div class="action-note"><strong>推荐顺序：</strong>任务跑通并验收 → 保存流程模板 → 手动重复验证 → 创建 Routine。高风险部署仍需单独批准。</div>
+        <button class="btn ghost" data-action="go-flows" type="button">查看可用流程模板</button>
+      </aside>
+    </div>`;
+  }
+
+  function renderDeploy() {
+    const dep = state.deployment;
+    const command = `deploy --env ${dep.environment} --version ${dep.version || '<必填>'} --token ••••••••`;
+    let report = '<div class="empty">尚未申请部署。先在左侧选择环境、命令和版本。</div>';
+    if (dep.status !== 'idle') {
+      report = `<div class="panel-head"><div><span class="badge ${dep.status === 'approved' ? 'current' : dep.status === 'rejected' || dep.status === 'rollback' ? 'danger' : 'concept'}">${statusName(dep.status)}</span><h3>${esc(dep.environment)} · ${esc(dep.version)}</h3><p>命令：${esc(dep.commandKey)} · 密钥已脱敏</p></div></div>
+        ${dep.status === 'pending' ? `<div class="notice">申请已创建，但尚未执行任何命令。请核对工作目录、版本和脱敏命令。</div><div class="actions"><button class="btn primary" data-action="approve-deploy" type="button">批准执行</button><button class="btn danger" data-action="reject-deploy" type="button">拒绝申请</button></div>` : ''}
+        ${dep.status === 'approved' ? `<div class="notice success">部署成功，健康检查通过。部署报告已写入 system 评论，任务状态没有被自动改为 done。</div>` : ''}
+        ${dep.status === 'rejected' ? '<div class="notice danger">申请已拒绝，未启动任何进程。</div>' : ''}
+        ${dep.status === 'rollback' ? '<div class="notice danger">健康检查失败，已按规则自动回滚；回滚结果和日志尾部已写入部署报告。</div>' : ''}
+        ${['approved', 'rollback'].includes(dep.status) ? `<ul class="list"><li class="list-row"><div class="row-main"><strong>deploy</strong><small>退出码 0 · 日志已脱敏</small></div></li><li class="list-row"><div class="row-main"><strong>healthcheck</strong><small>${dep.status === 'approved' ? 'HTTP 200 · 通过' : 'HTTP 503 · 失败'}</small></div></li>${dep.status === 'rollback' ? '<li class="list-row"><div class="row-main"><strong>rollback</strong><small>退出码 0 · 已恢复上一版本</small></div></li>' : ''}</ul><button class="btn secondary" data-action="simulate-health-failure" type="button">模拟健康检查失败并回滚</button>` : ''}`;
+    }
+    $('#workspace').innerHTML = `<div class="layout">
+      <section class="paper panel">
+        <div class="panel-head"><div><h2>受控部署</h2><p>申请与执行分离；批准前不会启动命令</p></div><span class="badge current">当前已有</span></div>
+        <div class="form-grid">
+          <div class="field"><label for="deploy-env">目标环境</label><select id="deploy-env"><option value="staging" ${dep.environment === 'staging' ? 'selected' : ''}>staging · 测试环境</option><option value="production" ${dep.environment === 'production' ? 'selected' : ''}>production · 生产环境（高风险）</option></select></div>
+          <div class="field"><label for="deploy-command">白名单命令</label><select id="deploy-command"><option value="deploy">deploy · 发布当前版本</option><option value="migrate">migrate · 数据迁移</option></select></div>
+          <div class="field wide"><label for="deploy-version">版本</label><input id="deploy-version" value="${esc(dep.version)}" placeholder="例如 v1.4.0"></div>
+        </div>
+        <div class="field-label">实际命令预览（密钥只进 argv，不展示）</div>
+        <div class="command" id="deploy-preview">${esc(command)}</div>
+        <div class="notice">工作目录与命令模板均来自 environments.json 白名单。部署命令失败不自动回滚；健康检查失败才按配置回滚。</div>
+        <button class="btn primary" data-action="request-deploy" type="button">创建部署申请</button>
+      </section>
+      <aside class="paper panel action-panel"><div class="panel-head"><div><h3>部署报告</h3><p>批准、执行、健康检查和回滚</p></div></div>${report}</aside>
+    </div>`;
+  }
+
+  let autoConfirmedFlow = null;
+  function suggestedTaskFlow() {
+    const text = `${$('#task-title')?.value || ''} ${$('#task-description')?.value || ''}`;
+    if (/bug|缺陷|报错|修复/i.test(text)) return flowBy('bug');
+    if (/测试|验证|回归/.test(text)) return flowBy('test-only');
+    return flowBy('feature');
+  }
+  function updateTaskPreview() {
+    const mode = $('input[name="flow-mode"]:checked')?.value || 'none';
+    const project = $('#task-project').value;
+    const hasTeam = project === 'taskpin';
+    $('#specific-flow-wrap').hidden = mode !== 'specific' || !hasTeam;
+    const preview = $('#task-preview-content');
+    if (!hasTeam) {
+      preview.innerHTML = '<strong>基础模式</strong><p>未配置团队，仍可创建任务并使用通用 Agent。</p>';
+    } else if (mode === 'none') {
+      preview.innerHTML = '<strong>不指定流程</strong><p>创建后可使用通用 Agent，不会自动选择角色。</p>';
+    } else if (mode === 'specific') {
+      const flow = flowBy($('#task-flow').value);
+      preview.innerHTML = `<strong>${esc(flow.name)}</strong><p>${flow.steps.length} 步 · 创建时保存选择，开始时才冻结快照。</p>`;
+    } else {
+      const flow = suggestedTaskFlow();
+      const confirmed = autoConfirmedFlow === flow.key;
+      preview.innerHTML = `<strong>建议：${esc(flow.name)}</strong><p>${confirmed ? '路线已确认。若标题改变导致建议变化，需要重新确认。' : '请确认路线；未确认时只能仅创建为待确认状态。'}</p><button class="btn secondary" data-action="confirm-auto-flow" type="button">${confirmed ? '✓ 已确认这条路线' : '确认使用此路线'}</button>`;
+    }
+    const start = $('#create-and-start');
+    start.disabled = hasTeam && mode === 'auto' && autoConfirmedFlow !== suggestedTaskFlow().key;
+  }
+  function openNewTask(flowKey = null) {
+    autoConfirmedFlow = null;
+    openDialog('task-dialog', `${dialogHead('task-dialog', '新建任务', '只创建不会启动；创建并开始是独立操作')}
+      <form id="task-form"><div class="dialog-body"><div class="form-grid">
+        <div class="field wide"><label for="task-title">任务标题</label><input id="task-title" required maxlength="120" value="手机端评论不刷新" autocomplete="off"></div>
+        <div class="field"><label for="task-project">所属项目</label><select id="task-project"><option value="taskpin">Taskpin（已配置团队）</option><option value="blank">内容周刊（未配置团队）</option></select></div>
+        <div class="field"><label for="task-priority">优先级</label><select id="task-priority"><option>普通</option><option>高</option><option>低</option></select></div>
+        <div class="field wide"><label for="task-description">任务描述 / 验收标准</label><textarea id="task-description">复现后修复评论刷新问题，并通过手机端回归验证。</textarea></div>
+        <fieldset class="field wide" style="border:0"><legend class="field-label">流程选择</legend><div class="stack">
+          <label class="radio-card"><input type="radio" name="flow-mode" value="none" ${flowKey ? '' : 'checked'}><span><strong>不指定流程</strong><small>保持通用 Agent 行为</small></span></label>
+          <label class="radio-card"><input type="radio" name="flow-mode" value="auto"><span><strong>自动选择流程</strong><small>展示建议路线，用户确认后才允许开始</small></span></label>
+          <label class="radio-card"><input type="radio" name="flow-mode" value="specific" ${flowKey ? 'checked' : ''}><span><strong>指定已启用流程</strong><small>草稿和停用流程不可选</small></span></label>
+        </div></fieldset>
+        <div class="field wide" id="specific-flow-wrap" hidden><label for="task-flow">选择流程</label><select id="task-flow">${flows.map((flow) => `<option value="${flow.key}" ${flow.status === 'draft' ? 'disabled' : ''} ${flow.key === flowKey ? 'selected' : ''}>${esc(flow.name)}${flow.status === 'draft' ? '（草稿）' : ''}</option>`).join('')}</select></div>
+      </div><div class="preview" id="task-preview-content" aria-live="polite"></div></div>
+      ${dialogFoot('<button class="btn ghost" data-action="close-dialog" data-dialog="task-dialog" type="button">取消</button><button class="btn secondary" data-action="submit-task" data-start="false" type="submit">仅创建任务</button><button class="btn primary" id="create-and-start" data-action="submit-task" data-start="true" type="submit">创建并开始</button>', '流程不是必填项')}
+      </form>`);
+    updateTaskPreview();
+  }
+
+  function roleOverview(role) {
+    return `<div class="form-grid">
+      <div class="field"><label for="role-name">显示名称</label><input id="role-name" value="${esc(role.name)}"></div>
+      <div class="field"><label for="role-key">稳定 role_key</label><input id="role-key" value="${esc(role.key)}" readonly></div>
+      <div class="field wide"><label for="role-description">职责说明</label><textarea id="role-description">${esc(role.description)}</textarea></div>
+      <div class="field"><label for="role-agent">底层 Agent</label><select id="role-agent">${['kimi', 'codex', 'reasonix', 'dsh'].map((agent) => `<option ${role.agent === agent ? 'selected' : ''}>${agent}</option>`).join('')}</select></div>
+      <div class="field"><label for="role-model">模型</label><input id="role-model" value="${esc(role.model)}"></div>
+      <div class="field"><label for="role-permission">默认权限</label><select id="role-permission">${['read-only', 'workspace-write', 'danger-full-access'].map((p) => `<option ${role.permission === p ? 'selected' : ''}>${p}</option>`).join('')}</select></div>
+      <div class="field"><label class="check"><input id="role-enabled" type="checkbox" ${role.enabled ? 'checked' : ''} ${role.archived ? 'disabled' : ''}> 启用此角色</label></div>
+      <div class="field wide"><label for="role-inputs">输入（逗号分隔）</label><input id="role-inputs" value="${esc(role.inputs.join(', '))}"></div>
+      <div class="field wide"><label for="role-outputs">输出（逗号分隔）</label><input id="role-outputs" value="${esc(role.outputs.join(', '))}"></div>
+      <div class="field wide"><label for="new-capability">能力标签</label><div class="chips" id="role-capabilities">${role.capabilities.map((cap) => `<span class="chip ${cap === 'production_deploy' ? 'risk' : ''}">${esc(cap)} <button class="btn text" data-action="remove-capability" data-cap="${esc(cap)}" type="button" aria-label="移除 ${esc(cap)}">×</button></span>`).join('')}</div><div class="actions"><input id="new-capability" list="capability-list" placeholder="输入自定义能力，如 web_search"><button class="btn secondary" data-action="add-capability" type="button">添加能力</button></div><datalist id="capability-list"><option value="repo_read"><option value="repo_write"><option value="artifact_write"><option value="test_execution"><option value="browser_use"><option value="production_deploy"></datalist><p class="field-help">常用能力只是建议，可自由增删；production_deploy 会触发高风险发布确认。</p></div>
+    </div>
+    <div class="actions"><button class="btn secondary" data-action="duplicate-role" type="button">复制角色</button><button class="btn danger" data-action="archive-role" type="button" ${role.archived ? 'disabled' : ''}>归档角色</button><button class="btn primary" data-action="save-role" type="button">保存到团队草稿</button><button class="btn ghost" data-action="open-role-run" type="button">单独调试此角色</button></div>`;
+  }
+
+  function roleRules(role) {
+    return `<div class="field"><label for="role-rules">ROLE.md 长期规则</label><textarea class="code" id="role-rules">${esc(role.rules)}</textarea><p class="field-help">来源：.taskpin/agents/${esc(role.key)}/ROLE.md · Agent 不得在执行任务时自行修改。</p></div><button class="btn primary" data-action="save-role" type="button">保存到团队草稿</button>`;
+  }
+
+  function roleMemory(role) {
+    return `<span class="badge concept">产品设想</span><div class="notice">SOUL 与短 MEMORY 在新会话注入，详细主题文件按需读取；记忆与团队规则分开管理。</div>
+      <div class="form-grid"><div class="field"><label for="role-soul">SOUL.md · 人格与长期原则</label><textarea class="code" id="role-soul">${esc(role.soul)}</textarea></div><div class="field"><label for="role-memory">MEMORY.md · 核心记忆索引</label><textarea class="code" id="role-memory">${esc(role.memory)}</textarea></div></div>
+      <div class="memory-file"><strong>主题文件：worklog.md</strong><small>详细执行经验，不自动塞进 system prompt</small></div>
+      <div class="memory-file"><strong>记忆演化：v${role.versions}</strong><small>保存后生成新版本，可查看和恢复历史</small></div>
+      <div class="actions" style="margin-top:12px"><button class="btn primary" data-action="save-memory" type="button">保存记忆新版本</button><button class="btn secondary" data-action="memory-history" type="button">查看历史版本</button></div>`;
+  }
+
+  function roleHistory(role) {
+    return `<ul class="list">
+      <li class="list-row"><div class="row-main"><strong>#342 · ${esc(role.name)}执行</strong><small>成功 · 42s · role_hash 9f2a · 输出已归档</small></div><button class="btn text" data-action="show-role-output" type="button">查看输出</button></li>
+      <li class="list-row"><div class="row-main"><strong>#330 · 历史执行</strong><small>成功 · 独立会话 · 规则版本 v${role.versions}</small></div><button class="btn text" data-action="show-role-output" type="button">查看输出</button></li>
+    </ul><div class="notice">执行记录关联角色、任务、模型、权限和规则快照；不同角色不共享完整会话。</div>`;
+  }
+
+  function renderRoleDialog() {
+    const role = roleBy(state.currentRole);
+    if (state.view === 'team') renderTeam();
+    const content = state.roleTab === 'rules' ? roleRules(role) : state.roleTab === 'memory' ? roleMemory(role) : state.roleTab === 'history' ? roleHistory(role) : roleOverview(role);
+    openDialog('role-dialog', `${dialogHead('role-dialog', role.name, `${role.key} · ${role.agent} · ${role.archived ? '已归档' : role.enabled ? '已启用' : '已停用'}`)}
+      <div class="dialog-body"><div class="tabs" role="tablist" aria-label="角色详情">
+        <button role="tab" data-action="role-tab" data-tab="overview" aria-selected="${state.roleTab === 'overview'}">职责与配置</button>
+        <button role="tab" data-action="role-tab" data-tab="rules" aria-selected="${state.roleTab === 'rules'}">ROLE.md</button>
+        <button role="tab" data-action="role-tab" data-tab="memory" aria-selected="${state.roleTab === 'memory'}">记忆 ${badge('设想', 'concept')}</button>
+        <button role="tab" data-action="role-tab" data-tab="history" aria-selected="${state.roleTab === 'history'}">执行记录</button>
+      </div>${content}</div>
+      ${dialogFoot('<button class="btn ghost" data-action="close-dialog" data-dialog="role-dialog" type="button">关闭</button><button class="btn secondary" data-action="open-diff" type="button">检查团队差异</button>', `团队 v${state.teamVersion}${state.teamDraft ? ' · 有草稿' : ''}`)}`);
+  }
+
+  let flowEditDraft = null;
+  function renderFlowEditor() {
+    const flow = flowEditDraft;
+    openDialog('flow-dialog', `${dialogHead('flow-dialog', flow.name, '步骤类型、角色分配、输入输出与失败回退')}
+      <div class="dialog-body"><div class="form-grid">
+        <div class="field"><label for="flow-name">流程名称</label><input id="flow-name" value="${esc(flow.name)}"></div>
+        <div class="field"><label for="flow-status">状态</label><select id="flow-status"><option value="enabled" ${flow.status === 'enabled' ? 'selected' : ''}>启用</option><option value="draft" ${flow.status === 'draft' ? 'selected' : ''}>草稿</option></select></div>
+        <div class="field wide"><label for="flow-description">用途说明</label><textarea id="flow-description">${esc(flow.description)}</textarea></div>
+      </div>
+      <div class="panel-head"><div><h3>步骤</h3><p>输入必须能由前序输出提供；on_failure 只能回退到之前步骤</p></div><button class="btn secondary" data-action="add-flow-step" type="button">＋ 添加步骤</button></div>
+      <div class="stack">${flow.steps.map((step, index) => `<div class="paper panel" data-edit-step="${index}"><div class="form-grid">
+        <div class="field"><label>步骤名称</label><input data-field="title" value="${esc(step.title)}"></div>
+        <div class="field"><label>类型</label><select data-field="type"><option value="role" ${step.type === 'role' ? 'selected' : ''}>角色</option><option value="approval" ${step.type === 'approval' ? 'selected' : ''}>审批</option><option value="system" ${step.type === 'system' ? 'selected' : ''}>系统</option></select></div>
+        <div class="field"><label>role_key（角色节点）</label><input data-field="roleKey" value="${esc(step.roleKey)}" placeholder="固定角色 key 或能力分配说明"></div>
+        <div class="field"><label>on_failure（回退步 key）</label><input data-field="onFailure" value="${esc(step.onFailure)}"></div>
+        <div class="field"><label>输入（逗号分隔）</label><input data-field="inputs" value="${esc(step.inputs.join(', '))}"></div>
+        <div class="field"><label>输出（逗号分隔）</label><input data-field="outputs" value="${esc(step.outputs.join(', '))}"></div>
+      </div><button class="btn danger" data-action="remove-flow-step" data-index="${index}" type="button" ${flow.steps.length <= 1 ? 'disabled' : ''}>移除步骤</button></div>`).join('')}</div></div>
+      ${dialogFoot('<button class="btn ghost" data-action="close-dialog" data-dialog="flow-dialog" type="button">取消</button><button class="btn primary" data-action="save-flow" type="button">保存到团队草稿</button>', '发布后只影响之后启动的任务')}`);
+  }
+
+  function openInit() {
+    openDialog('generic-dialog', `${dialogHead('generic-dialog', '初始化 Agent 团队', '三种方式都只生成可编辑草案，不直接生效')}
+      <div class="dialog-body"><div class="init-grid">
+        <article class="init-card"><h3>✨ 团队设计助手</h3><p>根据项目描述生成角色、职责、能力和流程。</p><textarea id="assist-description" placeholder="例如：一个需要内容调研、撰稿和事实核验的周刊项目"></textarea><button class="btn primary" data-action="init-assist" type="button">生成草案</button></article>
+        <article class="init-card"><h3>📋 软件团队预设</h3><p>产品经理、架构师、开发、测试与默认开发流程。</p><button class="btn primary" data-action="init-preset" type="button">复制预设为草案</button></article>
+        <article class="init-card"><h3>📑 复制其他项目</h3><p>把另一个项目的生效团队与 ROLE.md 复制过来再调整。</p><select id="copy-project"><option>内容周刊团队</option><option>研究调研团队</option></select><button class="btn primary" data-action="init-copy" type="button">复制为草案</button></article>
+      </div><div class="notice">草案仍需经过「保存草稿 → 检查差异 → 用户发布」，不会自动启动任务。</div></div>
+      ${dialogFoot('<button class="btn ghost" data-action="close-dialog" data-dialog="generic-dialog" type="button">取消</button>')}`);
+  }
+
+  function openEntryGuide() {
+    openDialog('generic-dialog', `${dialogHead('generic-dialog', '从现有看板进入 Agent 团队', '团队是原看板的增强层，不是另一个孤立应用')}
+      <div class="dialog-body"><div class="notice">未配置团队的项目仍按原方式使用通用 Agent。只有需要角色或流程时，才进入团队工作台。</div>
+      <ul class="list">
+        <li class="list-row"><div class="row-main"><strong>方式 1 · 原看板顶栏「项目 → Agent 团队」</strong><small>建议新增快捷入口 · 自动带入当前项目</small></div><button class="btn primary" data-action="enter-team" type="button">进入团队</button></li>
+        <li class="list-row"><div class="row-main"><strong>方式 2 · 设置 → Agent 团队</strong><small>当前已有入口 · 查看和维护所有项目团队</small></div><button class="btn secondary" data-action="enter-team" type="button">按此路径进入</button></li>
+        <li class="list-row"><div class="row-main"><strong>方式 3 · 任务详情 → 角色或流程标签</strong><small>建议新增衔接 · 回到当前任务的执行现场</small></div><button class="btn secondary" data-action="enter-deliver" type="button">进入任务</button></li>
+      </ul>
+      <div class="divider"></div><div class="source-card"><h3>界面关系</h3><p>原看板继续负责项目、任务、评论和验收；团队工作台只负责角色、流程、执行与自动化。任务详情的流程标签可以进入当前执行页，团队页也不另建任务状态机。</p></div></div>
+      ${dialogFoot('<button class="btn ghost" data-action="close-dialog" data-dialog="generic-dialog" type="button">关闭</button>')}`);
+  }
+
+  function openDiff() {
+    openDialog('generic-dialog', `${dialogHead('generic-dialog', '检查团队差异并发布', `当前团队 v${state.teamVersion} → 草案 v${state.teamVersion + 1}`)}
+      <div class="dialog-body"><div class="diff"><div class="add">+ 更新角色职责、能力或流程配置（静态示例）</div><div class="add">+ 保留启动快照：在途任务继续使用团队 v${state.teamVersion}</div><div class="remove">- 不直接删除被历史引用的角色，只能归档</div></div>
+      ${state.highRiskDraft ? '<div class="notice danger">检测到新增 production_deploy 高风险能力。发布前必须明确确认。</div><label class="check"><input id="risk-confirm" type="checkbox"> 我确认新增高风险能力，并理解它需要独立部署批准</label>' : '<div class="notice success">未检测到新增高风险能力。发布只影响之后启动的任务。</div>'}
+      </div>${dialogFoot('<button class="btn ghost" data-action="close-dialog" data-dialog="generic-dialog" type="button">继续编辑</button><button class="btn primary" data-action="publish-team" type="button">确认发布团队 v' + (state.teamVersion + 1) + '</button>', 'Agent 不能代替用户发布')}`);
+  }
+
+  let templateDraft = null;
+  function openTemplate() {
+    if (state.task.status !== 'completed' || !state.task.accepted) {
+      toast('请先完成并由用户验收任务，再生成团队模板。');
+      return;
+    }
+    const flow = currentFlow();
+    templateDraft = { stage: 1, includeFlow: true, includeNewRole: true, flowName: `${flow.name} · 沉淀版`, flowKey: `${flow.key}-saved`, roleName: '移动端回归专员', roleKey: 'mobile_reviewer', roleDescription: '专注移动端问题复现、触控与窄屏回归，输出来源明确的验证报告。', roleAgent: 'kimi' };
+    renderTemplateWizard();
+  }
+
+  function readTemplateDraft() {
+    if (!templateDraft) return;
+    if (templateDraft.stage === 1 && $('#template-include-flow')) {
+      templateDraft.includeFlow = $('#template-include-flow').checked;
+      templateDraft.includeNewRole = $('#template-include-new-role').checked;
+    }
+    if (templateDraft.stage === 2 && $('#template-name')) {
+      templateDraft.flowName = $('#template-name').value.trim();
+      templateDraft.flowKey = $('#template-key').value.trim();
+      if ($('#template-role-name')) {
+        templateDraft.roleName = $('#template-role-name').value.trim();
+        templateDraft.roleKey = $('#template-role-key').value.trim();
+        templateDraft.roleDescription = $('#template-role-description').value.trim();
+        templateDraft.roleAgent = $('#template-role-agent').value;
+      }
+    }
+  }
+
+  function renderTemplateWizard() {
+    const d = templateDraft;
+    const flow = currentFlow();
+    let content = '';
+    let buttons = '';
+    if (d.stage === 1) {
+      content = `<div class="source-card"><span class="badge current">来源已验收</span><h3>#342 · ${esc(state.task.title)}</h3><p>${esc(flow.name)} · ${flow.steps.length} 步 · 用户已验收 · 规则快照与执行记录完整</p></div>
+        <div class="extract-grid" style="margin-top:12px">
+          <div class="source-card"><span class="badge current">系统确定性提取</span><h3>流程与现有角色</h3><p>从 task_workflows 快照读取步骤、审批、输入输出；从 role_runs 核对实际角色。无需 AI 猜测。</p><label class="check"><input id="template-include-flow" type="checkbox" ${d.includeFlow ? 'checked' : ''}> 提取为可复用流程</label></div>
+          <div class="source-card"><span class="badge concept">AI 建议 · 可拒绝</span><h3>建议新增「移动端回归专员」</h3><p>依据本次评论和测试报告建议细化职责。不会自动写回；不勾选则继续复用现有测试角色。</p><label class="check"><input id="template-include-new-role" type="checkbox" ${d.includeNewRole ? 'checked' : ''}> 纳入新角色建议</label></div>
+        </div><div class="notice">你可以只保留流程，也可以同时接受新角色建议。下一步会展示完整可编辑草案。</div>`;
+      buttons = '<button class="btn ghost" data-action="close-dialog" data-dialog="generic-dialog" type="button">取消</button><button class="btn primary" data-action="template-next" type="button">生成团队草案</button>';
+    } else if (d.stage === 2) {
+      content = `<div class="form-grid"><div class="field"><label for="template-name">流程名称</label><input id="template-name" value="${esc(d.flowName)}"></div><div class="field"><label for="template-key">流程 key</label><input id="template-key" value="${esc(d.flowKey)}"></div></div>
+        <div class="source-card"><h3>流程草案 · ${flow.steps.length} 步</h3><p>${flow.steps.map((step) => esc(step.title)).join(' → ')}</p><p>保留审批和 on_failure；沿用现有开发角色。${d.includeNewRole ? '回归步骤改绑下方新角色。' : '所有角色沿用现有配置。'}</p></div>
+        ${d.includeNewRole ? `<div class="divider"></div><span class="badge concept">AI 建议的新角色 · 可编辑</span><div class="form-grid" style="margin-top:10px"><div class="field"><label for="template-role-name">角色名称</label><input id="template-role-name" value="${esc(d.roleName)}"></div><div class="field"><label for="template-role-key">role_key</label><input id="template-role-key" value="${esc(d.roleKey)}"></div><div class="field wide"><label for="template-role-description">职责与交付</label><textarea id="template-role-description">${esc(d.roleDescription)}</textarea></div><div class="field"><label for="template-role-agent">底层 Agent</label><select id="template-role-agent">${['kimi', 'codex', 'reasonix', 'dsh'].map((agent) => `<option ${agent === d.roleAgent ? 'selected' : ''}>${agent}</option>`).join('')}</select></div><div class="field"><label>默认权限</label><input value="workspace-write（不自动提权）" readonly></div></div>` : '<div class="notice">未采用新角色建议，流程继续复用现有测试与开发角色。</div>'}
+        <div class="notice">ROLE.md 先以原角色规则和本次经验生成草稿；发布前仍可在团队编辑器继续修改。</div>`;
+      buttons = '<button class="btn ghost" data-action="template-back" type="button">上一步</button><button class="btn secondary" data-action="save-template-draft" type="button">保存草案</button><button class="btn primary" data-action="template-diff" type="button">查看发布差异</button>';
+    } else {
+      content = `<div class="diff"><div class="add">+ flows.${esc(d.flowKey)}：${esc(d.flowName)}（${flow.steps.length} 步）</div>${d.includeNewRole ? `<div class="add">+ roles.${esc(d.roleKey)}：${esc(d.roleName)} · ${esc(d.roleAgent)} · workspace-write</div>` : '<div class="add">+ 不新增角色，复用现有 tester / dev</div>'}<div class="add">+ 保留审批、输入输出和失败回退</div><div class="remove">- 不修改在途任务，不自动创建 Routine，不自动部署</div></div>
+        <div class="notice success">发布只影响之后启动的任务。流程和新角色会进入对应工作区，可立即用于创建任务。</div>`;
+      buttons = '<button class="btn ghost" data-action="template-back" type="button">返回编辑</button><button class="btn secondary" data-action="save-template-draft" type="button">保存草案</button><button class="btn primary" data-action="publish-template" type="button">确认发布团队模板</button>';
+    }
+    openDialog('generic-dialog', `${dialogHead('generic-dialog', '保存为流程/团队模板', '已验收任务 → 提取与建议 → 编辑草案 → 用户发布')}
+      <div class="dialog-body"><div class="wizard-steps"><span class="${d.stage === 1 ? 'active' : ''}">1. 选择提取内容</span><span class="${d.stage === 2 ? 'active' : ''}">2. 编辑角色与流程</span><span class="${d.stage === 3 ? 'active' : ''}">3. 差异与发布</span></div>${content}</div>
+      ${dialogFoot(buttons, '任务和 Agent 都不自动回写配置')}`);
+  }
+
+  function showTextDialog(title, text, subtitle = '静态输出快照') {
+    openDialog('generic-dialog', `${dialogHead('generic-dialog', title, subtitle)}<div class="dialog-body"><div class="command">${esc(text)}</div></div>${dialogFoot('<button class="btn primary" data-action="close-dialog" data-dialog="generic-dialog" type="button">知道了</button>')}`);
+  }
+
+  function openRoleRun() {
+    openDialog('generic-dialog', `${dialogHead('generic-dialog', '单独运行一个角色', '用于角色调试；自动带当前任务描述、评论、项目记忆和角色规则，不是在空白上下文里运行')}
+      <form id="role-run-form"><div class="dialog-body"><div class="form-grid">
+        <div class="field"><label for="run-role">角色</label><select id="run-role">${roles.filter((r) => r.enabled && !r.archived && !r.capabilities.includes('production_deploy')).map((r) => `<option value="${r.key}" ${r.key === state.currentRole ? 'selected' : ''}>${esc(r.name)}</option>`).join('')}</select></div>
+        <div class="field"><label for="run-agent">底层 Agent（与角色绑定）</label><input id="run-agent" value="${esc(roleBy(state.currentRole).agent)}" readonly></div>
+        <div class="field"><label for="run-model">模型覆盖（可选）</label><input id="run-model" placeholder="沿用角色默认模型"></div>
+        <div class="field"><label for="run-permission">权限</label><select id="run-permission"><option>read-only</option><option selected>workspace-write</option></select></div>
+        <div class="field wide"><label for="run-prompt">本次任务</label><textarea id="run-prompt">只复核当前任务，不自动接棒到其他角色。</textarea></div>
+      </div><div class="notice">上下文来自当前任务描述、最新评论、交付物、项目记忆与该角色规则。同角色同 Agent 可续跑最近会话；换角色会新开会话。没有上游交付物时，应先补充信息而不是猜测。</div></div>${dialogFoot('<button class="btn ghost" data-action="close-dialog" data-dialog="generic-dialog" type="button">取消</button><button class="btn primary" data-action="start-role-run" type="submit">开始角色执行</button>', '高风险角色不会出现在普通执行列表')}</form>`);
+  }
+
+  function openRoutine() {
+    openDialog('generic-dialog', `${dialogHead('generic-dialog', '新建 Routine', '只有已确认的流程可以被定时复用')}
+      <form id="routine-form"><div class="dialog-body"><div class="form-grid">
+        <div class="field wide"><label for="routine-name">名称</label><input id="routine-name" required value="每日 Bug 回归"></div>
+        <div class="field"><label for="routine-flow">绑定流程模板</label><select id="routine-flow">${flows.filter((f) => f.status === 'enabled').map((f) => `<option value="${f.key}">${esc(f.name)}</option>`).join('')}</select></div>
+        <div class="field"><label for="routine-frequency">频率与时区</label><select id="routine-frequency"><option>工作日 09:30</option><option>每天 18:00</option><option>每小时</option><option>单次明天 09:00</option></select></div>
+        <div class="field wide"><label for="routine-prompt">到点要做什么</label><textarea id="routine-prompt">按绑定流程运行，异常时写回报告，连续失败自动暂停。</textarea></div>
+        <div class="field"><label for="routine-budget">每日预算</label><input id="routine-budget" type="number" min="1" max="20" value="1"></div>
+        <div class="field"><label class="check"><input id="routine-locked" type="checkbox" checked> 锁定，禁止 Agent 修改</label></div>
+      </div><div class="notice">重复触发会合并；Host 离线只补最近一次。创建 Routine 不会自动部署。</div></div>
+      ${dialogFoot('<button class="btn ghost" data-action="close-dialog" data-dialog="generic-dialog" type="button">取消</button><button class="btn primary" data-action="create-routine" type="submit">创建 Routine</button>')}</form>`);
+  }
+
+  function completeCurrentStep() {
+    const task = state.task;
+    const step = task.steps[task.current];
+    if (!step) return;
+    step.state = 'succeeded';
+    step.output = `[${step.title}]\n状态：succeeded\n交付物已写回看板评论与文档。\nrole_run 输出尾部已保存。`;
+    const nextIndex = task.current + 1;
+    if (nextIndex >= task.steps.length) {
+      task.status = 'completed';
+      task.accepted = false;
+      currentRound().status = '待用户验收';
+      currentRound().response = '本轮步骤已执行完成，请验收；如有问题可继续补充并开启下一轮。';
+      currentRound().output += `\n${step.title}：完成`;
+      state.journeyStep = 3;
+      toast('流程已完成，进入待验收；现在可以保存为模板。');
+    } else {
+      task.current = nextIndex;
+      const next = task.steps[nextIndex];
+      if (next.type === 'approval') {
+        next.state = 'waiting';
+        task.status = 'waiting';
+        currentRound().status = '等待审核';
+        currentRound().response = `${step.title}已完成，${next.title}等待你的意见或批准。`;
+        currentRound().output += `\n${step.title}：完成，进入人工审核`;
+        state.journeyStep = 2;
+      } else {
+        next.state = 'running';
+        task.status = 'running';
+        currentRound().response = `${step.title}已完成，${roleBy(next.roleKey)?.name || next.title}继续处理。`;
+        currentRound().output += `\n${step.title}：完成\n${next.title}：进行中`;
+      }
+    }
+    renderDeliver();
+  }
+
+  function readFlowEditor() {
+    if (!flowEditDraft || !$('#flow-name')) return;
+    flowEditDraft.name = $('#flow-name').value.trim();
+    flowEditDraft.status = $('#flow-status').value;
+    flowEditDraft.description = $('#flow-description').value.trim();
+    $$('[data-edit-step]').forEach((row, index) => {
+      const step = flowEditDraft.steps[index];
+      $$('[data-field]', row).forEach((input) => {
+        const field = input.dataset.field;
+        step[field] = ['inputs', 'outputs'].includes(field) ? input.value.split(',').map((v) => v.trim()).filter(Boolean) : input.value.trim();
+      });
+      if (!step.key) step.key = `step_${index + 1}`;
+    });
+  }
+
+  function updateDeploymentPreview() {
+    const env = $('#deploy-env');
+    if (!env) return;
+    state.deployment.environment = env.value;
+    state.deployment.commandKey = $('#deploy-command').value;
+    state.deployment.version = $('#deploy-version').value.trim();
+    $('#deploy-preview').textContent = `deploy --env ${state.deployment.environment} --version ${state.deployment.version || '<必填>'} --token ••••••••`;
+  }
+
+  document.addEventListener('click', (event) => {
+    const viewButton = event.target.closest('[data-view]');
+    if (viewButton) {
+      setView(viewButton.dataset.view);
+      return;
+    }
+    const goButton = event.target.closest('[data-go]');
+    if (goButton) {
+      if (goButton.dataset.completed) resetTaskSteps('completed');
+      setView(goButton.dataset.go, Number(goButton.dataset.step));
+      return;
+    }
+    const button = event.target.closest('[data-action]');
+    if (!button) return;
+    const action = button.dataset.action;
+    if (action === 'close-dialog') return closeDialog(button.dataset.dialog);
+    if (action === 'open-entry-guide') return openEntryGuide();
+    if (action === 'open-current-task') return setView('deliver');
+    if (action === 'show-context') return showTextDialog('执行过程与上下文变动', '[当前角色] ' + (state.task.steps[state.task.current]?.title || '等待开始') + '\n[实时输出] runner 保留 64KB 尾部，步骤弹窗可查看\n[上下文用量] 输入 / 输出 token 与统计来源\n[系统评论] 上下文压缩预警、停止、失败与回退记录\n[会话] 不同角色不共享完整原始对话', '原任务详情 · 不需要独立工作台');
+    if (action === 'enter-team') {
+      closeDialog('generic-dialog');
+      return setView('team', 0);
+    }
+    if (action === 'enter-deliver') {
+      closeDialog('generic-dialog');
+      return setView('deliver', 1);
+    }
+    if (action === 'accept-task') {
+      state.task.accepted = true;
+      currentRound().status = '已验收';
+      currentRound().response = '用户已验收本轮结果；之后仍可继续补充并开启新一轮。';
+      renderDeliver();
+      return toast('用户已验收任务；现在可以生成团队模板。');
+    }
+    if (action === 'send-followup') {
+      const text = $('#followup-text').value.trim();
+      if (!text) return toast('请先输入补充信息或审核意见。');
+      const task = state.task;
+      state.followups.push(text);
+      if (task.status === 'waiting') {
+        addRound(text, '人工审核意见 → 上一角色重新梳理 → 再次人工审核', '等待审核', 'Agent 已根据你的意见重新梳理，并再次提交人工审核。', `收到审核补充：${text}\n保留人工闸门，未自动批准。`);
+        task.steps[task.current].output += `\n[第 ${state.round} 次审核补充]\n${text}\nAgent 已重新梳理并再次提交人工审核。`;
+        renderDeliver();
+        return toast('新一轮审核记录已加入；Agent 重新梳理后仍等待你审核。');
+      }
+      if (task.status === 'completed') {
+        const mode = $('#continue-mode')?.value || 'recommended';
+        let target = task.current;
+        for (let i = task.steps.length - 1; i >= 0; i--) if (task.steps[i].type === 'role') { target = i; break; }
+        if (mode === 'restart') target = 0;
+        if (mode === 'specified') target = Number($('#continue-step').value);
+        const targetStep = task.steps[target];
+        const route = mode === 'restart' ? '从第 1 步完整重跑（人工审批仍保留）' : mode === 'specified' ? `复用前序有效交付 → 从「${targetStep.title}」继续 → 后续必要步骤` : `复用前序有效交付 → ${roleBy(targetStep.roleKey)?.name || targetStep.title}继续 → 回归与人工审核`;
+        addRound(text, route, '执行中', `${roleBy(targetStep.roleKey)?.name || targetStep.title}已收到补充，将按本轮路线继续。`, `复用 ${target} 个前序步骤的仍有效交付\n从「${targetStep.title}」开始处理\n审批节点不可跳过`);
+        task.accepted = false;
+        task.current = target;
+        task.steps.forEach((step, index) => {
+          step.reused = index < target;
+          if (index >= target) step.state = index === target ? 'running' : 'pending';
+        });
+        task.steps[target].output += `\n[第 ${state.round} 轮用户补充]\n${text}`;
+        task.status = 'running';
+        renderDeliver();
+        return toast('新一轮已加入时间线；按所示路线续跑，历史轮次保留。');
+      }
+      if (['failed', 'stopped'].includes(task.status)) {
+        task.status = 'running';
+        task.steps[task.current].state = 'running';
+        task.retries = 0;
+        addRound(text, `从「${task.steps[task.current].title}」恢复，保留已完成步骤`, '执行中', '角色已收到补充并恢复执行。', text);
+      } else {
+        currentRound().response = '补充信息已纳入当前轮，角色会结合最新评论继续处理。';
+        currentRound().output += `\n[追加用户补充]\n${text}`;
+      }
+      if (task.steps[task.current]) task.steps[task.current].output += `\n[用户补充]\n${text}`;
+      renderDeliver();
+      return toast('补充信息已写回当前轮，输入与输出均保留在多轮时间线。');
+    }
+    if (action === 'template-next') {
+      readTemplateDraft();
+      templateDraft.stage = 2;
+      return renderTemplateWizard();
+    }
+    if (action === 'template-back') {
+      readTemplateDraft();
+      templateDraft.stage = Math.max(1, templateDraft.stage - 1);
+      return renderTemplateWizard();
+    }
+    if (action === 'template-diff') {
+      readTemplateDraft();
+      templateDraft.stage = 3;
+      return renderTemplateWizard();
+    }
+    if (action === 'open-new-task') return openNewTask(button.dataset.flow || null);
+    if (action === 'open-role-run') return openRoleRun();
+    if (action === 'open-init') return openInit();
+    if (action === 'open-diff') return openDiff();
+    if (action === 'open-template') return openTemplate();
+    if (action === 'open-routine') return openRoutine();
+    if (action === 'go-deploy') return setView('deploy');
+    if (action === 'go-flows') return setView('flows');
+    if (action === 'team-tab') {
+      state.teamTab = button.dataset.tab;
+      return renderTeam();
+    }
+    if (action === 'role-tab') {
+      state.roleTab = button.dataset.tab;
+      return renderRoleDialog();
+    }
+    if (action === 'select-flow') {
+      state.selectedFlow = button.dataset.flow;
+      return renderFlows();
+    }
+    if (action === 'start-task') {
+      resetTaskSteps('ready');
+      state.task.steps[0].state = 'running';
+      state.task.status = 'running';
+      state.task.current = 0;
+      state.journeyStep = 2;
+      toast('已冻结团队与流程快照，第 1 步开始。');
+      return renderDeliver();
+    }
+    if (action === 'complete-step' || action === 'approve-step') return completeCurrentStep();
+    if (action === 'fail-step') {
+      const task = state.task;
+      const step = task.steps[task.current];
+      step.state = 'failed';
+      task.retries += 1;
+      if (step.onFailure && task.retries <= 2) {
+        const target = task.steps.findIndex((item) => item.key === step.onFailure);
+        if (target >= 0) {
+          task.current = target;
+          task.steps[target].state = 'running';
+          for (let i = target + 1; i < task.steps.length; i++) task.steps[i].state = 'pending';
+          toast(`执行失败，已带输出回退到「${task.steps[target].title}」（第 ${task.retries}/2 次）。`);
+        }
+      } else {
+        task.status = 'failed';
+        toast(step.onFailure ? '自动回退次数已用完，流程失败并阻塞。' : '此步骤没有 on_failure，流程失败并阻塞。');
+      }
+      return renderDeliver();
+    }
+    if (action === 'stop-task') {
+      state.task.status = 'stopped';
+      if (state.task.steps[state.task.current]) state.task.steps[state.task.current].state = 'failed';
+      toast('流程已停止；已完成步骤保留，可手动重试。');
+      return renderDeliver();
+    }
+    if (action === 'retry-task') {
+      state.task.status = 'running';
+      state.task.steps[state.task.current].state = 'running';
+      state.task.retries = 0;
+      toast('已从当前步骤重试，回退计数归零。');
+      return renderDeliver();
+    }
+    if (action === 'retry-first-step') {
+      resetTaskSteps('ready');
+      state.task.status = 'running';
+      state.task.steps[0].state = 'running';
+      return renderDeliver();
+    }
+    if (action === 'show-output') {
+      const step = state.task.steps[Number(button.dataset.index)];
+      return showTextDialog(`步骤输出 · ${step.title}`, step.output, `${typeName(step.type)} · role_runs 输出尾部`);
+    }
+    if (action === 'open-role') {
+      state.currentRole = button.dataset.role;
+      state.roleTab = 'overview';
+      return renderRoleDialog();
+    }
+    if (action === 'add-role') {
+      const key = `custom_${roles.filter((r) => r.key.startsWith('custom_')).length + 1}`;
+      roles.push({ key, name: '新角色', short: '新', agent: 'kimi', model: '项目默认模型', permission: 'read-only', enabled: false, archived: false, description: '定义这个角色负责什么、不负责什么。', capabilities: ['artifact_write'], inputs: ['任务描述'], outputs: ['交付结果'], rules: '1. 定义职责\n2. 定义输入输出\n3. 定义完成标准', soul: '待定义', memory: '- 待沉淀', versions: 0, usedBy: [] });
+      state.currentRole = key;
+      state.roleTab = 'overview';
+      state.teamDraft = true;
+      return renderRoleDialog();
+    }
+    if (action === 'duplicate-role') {
+      const source = roleBy(state.currentRole);
+      let key = `${source.key}_copy`;
+      let suffix = 2;
+      while (roleBy(key)) key = `${source.key}_copy_${suffix++}`;
+      const copy = { ...clone(source), key, name: `${source.name} 副本`, enabled: false, archived: false, versions: 0, usedBy: [] };
+      roles.push(copy);
+      state.currentRole = key;
+      state.teamDraft = true;
+      toast('已复制为停用角色，并放入团队草稿。');
+      return renderRoleDialog();
+    }
+    if (action === 'archive-role') {
+      const role = roleBy(state.currentRole);
+      role.archived = true;
+      role.enabled = false;
+      state.teamDraft = true;
+      toast('角色已归档；历史引用保留，新任务不可选择。');
+      return renderRoleDialog();
+    }
+    if (action === 'add-capability') {
+      const role = roleBy(state.currentRole);
+      const value = $('#new-capability').value.trim().replace(/\s+/g, '_');
+      if (!value) return toast('请先输入能力名称。');
+      if (role.capabilities.includes(value)) return toast('该能力已存在。');
+      role.capabilities.push(value);
+      if (value === 'production_deploy') state.highRiskDraft = true;
+      state.teamDraft = true;
+      return renderRoleDialog();
+    }
+    if (action === 'remove-capability') {
+      const role = roleBy(state.currentRole);
+      role.capabilities = role.capabilities.filter((cap) => cap !== button.dataset.cap);
+      state.teamDraft = true;
+      return renderRoleDialog();
+    }
+    if (action === 'save-role') {
+      const role = roleBy(state.currentRole);
+      if ($('#role-rules')) role.rules = $('#role-rules').value;
+      if ($('#role-name')) {
+        role.name = $('#role-name').value.trim() || role.name;
+        role.description = $('#role-description').value;
+        role.agent = $('#role-agent').value;
+        role.model = $('#role-model').value;
+        role.permission = $('#role-permission').value;
+        role.enabled = $('#role-enabled').checked;
+        role.inputs = $('#role-inputs').value.split(',').map((v) => v.trim()).filter(Boolean);
+        role.outputs = $('#role-outputs').value.split(',').map((v) => v.trim()).filter(Boolean);
+      }
+      state.teamDraft = true;
+      toast('角色修改已保存到团队草稿，尚未发布。');
+      return renderRoleDialog();
+    }
+    if (action === 'save-memory') {
+      const role = roleBy(state.currentRole);
+      role.soul = $('#role-soul').value;
+      role.memory = $('#role-memory').value;
+      role.versions += 1;
+      toast(`记忆已保存为 v${role.versions}，下个会话生效；团队配置未改变。`);
+      return renderRoleDialog();
+    }
+    if (action === 'memory-history') {
+      const role = roleBy(state.currentRole);
+      return showTextDialog(`记忆演化 · ${role.name}`, `v${role.versions}（当前）\n- 更新核心记忆索引\n\nv${Math.max(0, role.versions - 1)}\n- 上一版本，可查看 diff 或恢复\n\n详细主题文件仍保留在 Memory Git 历史中。`, '产品设想 · 版本化记忆');
+    }
+    if (action === 'show-role-output') return showTextDialog('角色执行输出', '[role_run]\n读取任务与 ROLE.md\n运行相关验证\n将报告写回看板\n状态：succeeded', '角色执行记录');
+    if (action === 'publish-team') {
+      if (state.highRiskDraft && !$('#risk-confirm')?.checked) return toast('请先勾选高风险能力确认。');
+      state.teamVersion += 1;
+      state.teamDraft = false;
+      state.highRiskDraft = false;
+      closeDialog('generic-dialog');
+      if ($('#role-dialog').open) closeDialog('role-dialog');
+      setView('team');
+      return toast(`团队 v${state.teamVersion} 已发布；运行中任务继续使用旧快照。`);
+    }
+    if (action === 'init-assist' || action === 'init-preset' || action === 'init-copy') {
+      state.teamDraft = true;
+      closeDialog('generic-dialog');
+      setView('team');
+      return toast('草案已生成并载入团队编辑器；发布前不会改变生效团队。');
+    }
+    if (action === 'new-flow') {
+      flowEditDraft = { key: `custom-flow-${flows.length + 1}`, name: '新流程', status: 'draft', origin: 'current', description: '说明这条流程适合什么任务。', steps: [{ key: 'step_1', type: 'role', title: '第一个角色步骤', roleKey: 'dev', inputs: ['任务描述'], outputs: ['交付结果'], onFailure: '' }] };
+      return renderFlowEditor();
+    }
+    if (action === 'edit-flow') {
+      flowEditDraft = clone(flowBy(button.dataset.flow));
+      return renderFlowEditor();
+    }
+    if (action === 'add-flow-step') {
+      readFlowEditor();
+      const index = flowEditDraft.steps.length + 1;
+      flowEditDraft.steps.push({ key: `step_${index}`, type: 'role', title: `角色步骤 ${index}`, roleKey: 'dev', inputs: ['交付结果'], outputs: ['下一步输入'], onFailure: '' });
+      return renderFlowEditor();
+    }
+    if (action === 'remove-flow-step') {
+      readFlowEditor();
+      flowEditDraft.steps.splice(Number(button.dataset.index), 1);
+      return renderFlowEditor();
+    }
+    if (action === 'save-flow') {
+      readFlowEditor();
+      if (!flowEditDraft.name) return toast('请填写流程名称。');
+      const index = flows.findIndex((flow) => flow.key === flowEditDraft.key);
+      if (index >= 0) flows[index] = clone(flowEditDraft);
+      else flows.push(clone(flowEditDraft));
+      state.selectedFlow = flowEditDraft.key;
+      state.teamDraft = true;
+      closeDialog('flow-dialog');
+      setView('flows');
+      return toast('流程已保存到团队草稿，尚未发布。');
+    }
+    if (action === 'save-template-draft') {
+      state.teamDraft = true;
+      return toast('模板草案已保存，生效团队尚未改变。');
+    }
+    if (action === 'publish-template') {
+      readTemplateDraft();
+      const { flowName: name, flowKey: key } = templateDraft;
+      if (!name || !key) return toast('请填写模板名称和 key。');
+      if (flowBy(key)) return toast('模板 key 已存在，请换一个。');
+      if (templateDraft.includeNewRole && (!templateDraft.roleName || !templateDraft.roleKey)) return toast('请补全新角色名称和 key。');
+      const source = currentFlow();
+      const savedFlow = { ...clone(source), key, name, origin: 'saved', status: 'enabled', description: `从已验收任务「${state.task.title}」提取，经用户确认发布。` };
+      if (templateDraft.includeNewRole) {
+        if (roleBy(templateDraft.roleKey)) return toast('新角色 key 已存在，请换一个或取消新增角色。');
+        roles.push({ key: templateDraft.roleKey, name: templateDraft.roleName, short: '移', agent: templateDraft.roleAgent, model: '项目默认模型', permission: 'workspace-write', enabled: true, archived: false, description: templateDraft.roleDescription, capabilities: ['repo_read', 'test_execution', 'artifact_write'], inputs: ['修复提交', '回归用例'], outputs: ['移动端回归报告'], rules: '1. 先复现移动端问题\n2. 检查触控、窄屏与原始回归用例\n3. 输出来源明确的验证报告', soul: '细致、独立、重视真实移动场景。', memory: `- 来源任务：${state.task.title}`, versions: 1, usedBy: [name] });
+        savedFlow.steps = savedFlow.steps.map((step) => step.roleKey === 'tester' ? { ...step, roleKey: templateDraft.roleKey } : step);
+      }
+      flows.push(savedFlow);
+      state.teamVersion += 1;
+      state.teamDraft = false;
+      state.selectedFlow = key;
+      closeDialog('generic-dialog');
+      setView('flows');
+      return toast(`已发布流程「${name}」${templateDraft.includeNewRole ? `和新角色「${templateDraft.roleName}」` : '，沿用现有角色'}。`);
+    }
+    if (action === 'confirm-auto-flow') {
+      autoConfirmedFlow = suggestedTaskFlow().key;
+      return updateTaskPreview();
+    }
+    if (action === 'submit-task') {
+      event.preventDefault();
+      const form = $('#task-form');
+      if (!form.reportValidity()) return;
+      const start = button.dataset.start === 'true';
+      const mode = $('input[name="flow-mode"]:checked').value;
+      let flowKey = null;
+      if ($('#task-project').value === 'taskpin') {
+        if (mode === 'specific') flowKey = $('#task-flow').value;
+        else if (mode === 'auto') flowKey = suggestedTaskFlow().key;
+      }
+      state.task = { title: $('#task-title').value.trim(), flowKey: flowKey || 'bug', status: 'ready', accepted: false, current: 0, retries: 0, steps: [] };
+      state.round = 1;
+      state.followups = [];
+      state.rounds = [{ id: 1, prompt: state.task.title, route: `${flowBy(state.task.flowKey).name}完整流程`, status: start ? '执行中' : '待开始', response: '任务已创建，等待角色执行。', output: '任务描述与验收标准已写回看板' }];
+      resetTaskSteps(start ? 'running' : 'ready');
+      closeDialog('task-dialog');
+      setView('deliver', start ? 2 : 1);
+      return toast(start ? `任务已创建并启动：${state.task.title}` : `任务已创建，尚未启动：${state.task.title}`);
+    }
+    if (action === 'start-role-run') {
+      event.preventDefault();
+      const role = roleBy($('#run-role').value);
+      closeDialog('generic-dialog');
+      return toast(`已模拟启动 ${role.name} · ${role.agent}；只执行该角色，不自动接棒。`);
+    }
+    if (action === 'create-routine') {
+      event.preventDefault();
+      const form = $('#routine-form');
+      if (!form.reportValidity()) return;
+      const routine = { id: state.routineId++, name: $('#routine-name').value.trim(), flowKey: $('#routine-flow').value, frequency: $('#routine-frequency').value, prompt: $('#routine-prompt').value, enabled: true, locked: $('#routine-locked').checked, budget: Number($('#routine-budget').value), history: ['尚未运行'] };
+      state.routines.unshift(routine);
+      closeDialog('generic-dialog');
+      renderAutomation();
+      return toast('Routine 已创建；后续触发会进入统一执行通道。');
+    }
+    if (action === 'run-routine') {
+      const routine = state.routines.find((item) => item.id === Number(button.dataset.id));
+      routine.history.unshift('刚刚 · 手动立即运行，已处理');
+      renderAutomation();
+      return toast(`已模拟立即运行「${routine.name}」，报告已写回。`);
+    }
+    if (action === 'toggle-routine') {
+      const routine = state.routines.find((item) => item.id === Number(button.dataset.id));
+      routine.enabled = !routine.enabled;
+      renderAutomation();
+      return toast(routine.enabled ? 'Routine 已恢复；错过的次数不补发。' : 'Routine 已暂停。');
+    }
+    if (action === 'lock-routine') {
+      const routine = state.routines.find((item) => item.id === Number(button.dataset.id));
+      routine.locked = !routine.locked;
+      renderAutomation();
+      return toast(routine.locked ? '已锁定，Agent 只能查看不能修改。' : '已解锁，可按权限编辑。');
+    }
+    if (action === 'routine-history') {
+      const routine = state.routines.find((item) => item.id === Number(button.dataset.id));
+      return showTextDialog(`触发记录 · ${routine.name}`, routine.history.join('\n'), '最近触发与处理状态');
+    }
+    if (action === 'save-automation-settings') return toast('自动化预算与免打扰设置已保存。');
+    if (action === 'send-inbox') {
+      const roleKey = $('#inbox-role').value;
+      const text = $('#inbox-text').value.trim();
+      if (!text) return toast('请输入消息内容。');
+      state.inbox.unshift({ id: state.inboxId++, roleKey, text, status: '待处理', source: '手动 @ 提及' });
+      renderTeam();
+      return toast(`已发送；只有 ${roleBy(roleKey).name} 被定向唤醒。`);
+    }
+    if (action === 'process-inbox') {
+      const item = state.inbox.find((entry) => entry.id === Number(button.dataset.id));
+      item.status = '已处理';
+      renderTeam();
+      return toast('收件已标记为已处理，记录保留。');
+    }
+    if (action === 'save-wake-policy') {
+      state.wakePolicy = $('#wake-policy').value;
+      return toast('唤醒策略已保存；直接 @ 始终可以唤醒。');
+    }
+    if (action === 'request-deploy') {
+      updateDeploymentPreview();
+      if (!state.deployment.version) return toast('请填写部署版本。');
+      state.deployment.status = 'pending';
+      state.deployment.report = null;
+      renderDeploy();
+      return toast('部署申请已创建，尚未执行任何命令。');
+    }
+    if (action === 'approve-deploy') {
+      return openDialog('generic-dialog', `${dialogHead('generic-dialog', '批准受控部署', '这是独立高风险操作，Agent 不能代替确认')}
+        <div class="dialog-body"><div class="notice danger">确认在 ${esc(state.deployment.environment)} 执行 ${esc(state.deployment.commandKey)}，版本 ${esc(state.deployment.version)}。命令与工作目录已按白名单复核。</div><label class="check"><input id="deploy-confirm" type="checkbox"> 我确认批准本次部署，并理解会真实执行（demo 仅模拟）</label></div>
+        ${dialogFoot('<button class="btn ghost" data-action="close-dialog" data-dialog="generic-dialog" type="button">取消</button><button class="btn primary" data-action="confirm-deploy" type="button">确认批准并执行</button>')}`);
+    }
+    if (action === 'confirm-deploy') {
+      if (!$('#deploy-confirm').checked) return toast('请先勾选部署确认。');
+      state.deployment.status = 'approved';
+      closeDialog('generic-dialog');
+      renderDeploy();
+      return toast('部署已执行，健康检查通过；done 仍需用户验收。');
+    }
+    if (action === 'reject-deploy') {
+      state.deployment.status = 'rejected';
+      renderDeploy();
+      return toast('部署申请已拒绝，未执行命令。');
+    }
+    if (action === 'simulate-health-failure') {
+      state.deployment.status = 'rollback';
+      renderDeploy();
+      return toast('健康检查失败，已按白名单规则回滚。');
+    }
+  });
+
+  document.addEventListener('change', (event) => {
+    const target = event.target;
+    if (target.id === 'demo-task-state') {
+      const value = target.value;
+      resetTaskSteps(value === 'completed' ? 'completed' : 'ready');
+      if (value === 'running') {
+        state.task.status = 'running';
+        state.task.steps[0].state = 'running';
+      } else if (value === 'waiting') {
+        const index = state.task.steps.findIndex((step) => step.type === 'approval');
+        state.task.current = index;
+        state.task.status = 'waiting';
+        state.task.steps.forEach((step, i) => { step.state = i < index ? 'succeeded' : i === index ? 'waiting' : 'pending'; });
+      } else if (value === 'failed') {
+        state.task.current = Math.min(1, state.task.steps.length - 1);
+        state.task.status = 'failed';
+        state.task.steps[state.task.current].state = 'failed';
+      }
+      renderDeliver();
+    }
+    if (target.id === 'continue-mode') {
+      const specified = target.value === 'specified';
+      $('#continue-step-wrap').hidden = !specified;
+      $('#round-route-preview').textContent = target.value === 'restart' ? '将从第 1 步完整重跑，人工审批仍保留。' : specified ? '从所选步骤继续；之前交付复用，之后审批不跳过。' : '默认只重跑必要角色；仍有效的历史交付直接复用，人工审批不跳过。';
+    }
+    if (target.id === 'task-project') {
+      const hasTeam = target.value === 'taskpin';
+      $$('input[name="flow-mode"]').forEach((radio) => { if (radio.value !== 'none') radio.disabled = !hasTeam; });
+      if (!hasTeam) $('input[name="flow-mode"][value="none"]').checked = true;
+      autoConfirmedFlow = null;
+      updateTaskPreview();
+    }
+    if (target.name === 'flow-mode' || target.id === 'task-flow') updateTaskPreview();
+    if (['deploy-env', 'deploy-command', 'deploy-version'].includes(target.id)) updateDeploymentPreview();
+    if (target.id === 'run-role') $('#run-agent').value = roleBy(target.value).agent;
+  });
+  document.addEventListener('input', (event) => {
+    if (['task-title', 'task-description'].includes(event.target.id) && $('input[name="flow-mode"]:checked')?.value === 'auto') updateTaskPreview();
+    if (event.target.id === 'deploy-version') updateDeploymentPreview();
+  });
+  document.addEventListener('submit', (event) => event.preventDefault());
+
+  renderBoard();
+</script>
+</body>
+</html>

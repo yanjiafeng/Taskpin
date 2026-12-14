@@ -44,20 +44,26 @@ node /Users/eric/codex-task-dashiboard/cli/taskctl.mjs <command>
 
 6. **实现并自验证**：在任务描述指定的仓库/路径中完成实现，运行相关测试与检查；开发类任务须对照描述中的「验收标准」**逐条验证**。项目主目录若存在 `.taskpin/TASKBOARD_RULES.md`（项目规则）/`.taskpin/TASKBOARD_MEMORY.md`（已验收任务记忆），动手前先读；记忆也可用 `taskctl memory search <关键词>` 检索（BM25 + 时间衰减）。
 
-7. **交付（不自判完成）**：
+7. **登记交付文档与 HTML 页面**：本轮生成或更新了 Markdown 交付文档或 HTML 页面时，逐份登记，不要只在评论里写本地路径：
+   ```bash
+   taskctl doc add <id> --path <项目主目录内的文件路径> --title <展示标题>
+   ```
+   仅限项目主目录内的 `.md` / `.markdown` / `.html` / `.htm` 文件；同一任务的同一文件重复登记会保存为新版本。登记后评论自动出现可点击的产物卡片，也收入顶栏全局文档库。**HTML 生成/更新后尽快登记，不必等任务收尾**；返回的 `preview_url` 是可直接打开的链接，交付评论里附上它。HTML 须为自包含单文件（CSS/JS/图片等内联或使用 data URL），不要引用快照里没有的本地相对资源；预览在沙箱中运行，不能访问看板登录态，网络 fetch 被禁用。
+
+8. **交付（不自判完成）**：
    ```bash
    taskctl comment <id> --body "<结果摘要：改了什么、验证结果、验收标准逐项核对、遗留疑点>" --author agent
    taskctl update <id> --status in_review --if-version <version>
    ```
    评论要包含：变更摘要、执行的验证命令及结果、验收标准逐项核对、未解决的疑点。
 
-8. **遇到阻塞**：确实无法继续（缺信息、缺权限、外部依赖失败）时：
+9. **遇到阻塞**：确实无法继续（缺信息、缺权限、外部依赖失败）时：
    ```bash
    taskctl comment <id> --body "<阻塞原因，需要什么帮助>" --author agent
    taskctl update <id> --status blocked --if-version <version>
    ```
 
-9. **需要用户决策（提问）**：信息不全或有多个合理方案时，**不要猜测**。以 `[提问]` 开头评论，列出问题和可选方案，然后置 `blocked` 等答复：
+10. **需要用户决策（提问）**：信息不全或有多个合理方案时，**不要猜测**。以 `[提问]` 开头评论，列出问题和可选方案，然后置 `blocked` 等答复：
    ```bash
    taskctl comment <id> --body "[提问] <问题>；方案 A：…；方案 B：…；你倾向哪个？" --author agent
    taskctl update <id> --status blocked --if-version <version>
@@ -78,6 +84,16 @@ node /Users/eric/codex-task-dashiboard/cli/taskctl.mjs <command>
 2. **确认或放弃由用户的后续动作决定**（隐式信号）：用户对草案**发起执行** = 确认合并（源任务 version 未变则全部置已取消并互链评论，变了报 409 提示重新融合）；用户**取消草案** = 放弃合并（源任务不受影响，任何取消入口都生效）。草案详情也保留「确认合并/放弃合并」按钮（`merge-confirm` / `merge-cancel`）作为不执行/不动状态时的显式操作。
 
 注意：合并来的新任务执行历史是全新会话（不带源任务的 thread_id）；源任务的评论/图片不迁移，靠编号互链追溯（`taskctl show <源任务id>` 仍可读）。
+
+## 回收站与清理
+
+只在用户明确要求清理任务时操作，不要把「取消」当成删除的前置步骤：
+
+- `taskctl delete <id> [id...]`：批量移入回收站，保留原状态、评论、附件与交付快照；进行中任务须先停止。
+- `taskctl trash`：查看回收站；`taskctl restore <id> [id...]`：批量恢复到原状态。
+- `taskctl purge <id> [id...]`：彻底删除回收站任务，不可恢复；项目记忆与源文件仍保留。
+- `taskctl empty-trash`：清空回收站，不可恢复。执行前必须得到用户对「清空全部」的明确确认，不能用单个任务的删除授权代替。
+- 回收站任务为只读；若出现 `TASK_DELETED`，不要强行更新或执行，告知用户可先恢复。
 
 ## 铁律
 

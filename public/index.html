@@ -17,7 +17,9 @@
       <button id="project-select-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-label="选择项目（可多选）"></button>
       <div id="project-select-panel" class="hidden"></div>
     </div>
-    <button id="select-btn" class="btn ghost" title="多选任务：勾选 2~5 个后可合并融合">☑</button>
+    <button id="select-btn" class="btn ghost" title="多选任务：可合并融合或批量移入回收站">☑</button>
+    <button id="documents-btn" class="btn ghost" title="交付文档库">📄 <span id="documents-count">0</span></button>
+    <button id="trash-btn" class="btn ghost" title="回收站：恢复或彻底删除任务">🗑 <span id="trash-count">0</span></button>
     <div id="quota-pill-wrap">
       <button id="quota-pill" type="button" aria-haspopup="true" aria-expanded="false" title="额度（DeepSeek / Kimi），点按查看明细">💰 …</button>
       <div id="quota-pop" class="hidden" role="dialog" aria-label="额度明细"></div>
@@ -31,6 +33,7 @@
   <div id="batch-bar" class="hidden" role="toolbar" aria-label="多选操作">
     <span id="batch-count">已选 0 个</span>
     <button class="btn primary" id="batch-merge" title="把勾选的 2~5 个任务合并融合成一个新需求（先出草案，确认后原任务才取消）">🧬 合并融合</button>
+    <button class="btn danger" id="batch-trash" disabled>🗑 移入回收站</button>
     <button class="btn ghost" id="batch-exit">退出多选</button>
   </div>
 
@@ -66,6 +69,15 @@
       <input id="notify-webhook" class="prompt-tpl" type="url" spellcheck="false" placeholder="https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…">
       <div class="prompt-actions">
         <button class="btn primary" id="notify-save">保存通知配置</button>
+      </div>
+    </section>
+    <section class="settings-block">
+      <h2>Genispace API Key</h2>
+      <div class="settings-hint">Genispace（codex 上游中转平台）的平台 API key，用于顶栏 ⚡ 算力余额查询（30-40 位字母数字）。留空 = 自动从 CC Switch 配置（~/.cc-switch/cc-switch.db）发现。</div>
+      <label class="prompt-label" for="genispace-key">API Key</label>
+      <input id="genispace-key" class="prompt-tpl" type="password" spellcheck="false" placeholder="留空 = 自动发现">
+      <div class="prompt-actions">
+        <button class="btn primary" id="genispace-save">保存 Genispace Key</button>
       </div>
     </section>
     <section class="settings-block">
@@ -191,6 +203,79 @@
         <button class="btn primary" id="dlg-ok">确定</button>
       </div>
     </div>
+  </div>
+
+  <div id="documents-backdrop" class="hidden">
+    <section class="documents-library" role="dialog" aria-modal="true" aria-labelledby="documents-title">
+      <header class="documents-head">
+        <h2 id="documents-title">📄 交付文档库</h2>
+        <span id="documents-total"></span>
+        <button class="close" id="documents-close" title="关闭">×</button>
+      </header>
+      <div class="documents-tools">
+        <input id="documents-search" type="search" placeholder="搜索标题、任务或源路径…" aria-label="搜索文档">
+        <select id="documents-project" aria-label="按项目筛选"><option value="">全部项目</option></select>
+        <div class="documents-segment" aria-label="版本筛选">
+          <button type="button" class="active" data-doc-versions="latest">最新版</button>
+          <button type="button" data-doc-versions="all">全部版本</button>
+        </div>
+      </div>
+      <div class="documents-list" id="documents-list"></div>
+    </section>
+  </div>
+
+  <div id="trash-backdrop" class="hidden">
+    <section class="documents-library trash-library" role="dialog" aria-modal="true" aria-labelledby="trash-title">
+      <header class="documents-head">
+        <h2 id="trash-title">🗑 回收站</h2>
+        <span id="trash-total"></span>
+        <button class="close" id="trash-close" title="关闭">×</button>
+      </header>
+      <div class="documents-tools">
+        <input id="trash-search" type="search" placeholder="搜索任务标题或编号…" aria-label="搜索回收站任务">
+        <select id="trash-project" aria-label="按项目筛选"><option value="">全部项目</option></select>
+        <select id="trash-status" aria-label="按原状态筛选"><option value="">全部状态</option></select>
+      </div>
+      <div class="trash-actions">
+        <span id="trash-selected">已选 0 个</span>
+        <button class="btn ghost" id="trash-select-all">全选当前结果</button>
+        <button class="btn ghost" id="trash-restore-selected" disabled>恢复</button>
+        <button class="btn danger" id="trash-purge-selected" disabled>彻底删除</button>
+        <span class="document-tools-spacer"></span>
+        <button class="btn danger" id="trash-empty">清空回收站</button>
+      </div>
+      <div class="documents-hint">任务保留原状态、评论和交付文档；彻底删除后不可恢复，项目记忆不受影响。</div>
+      <div class="documents-list" id="trash-list"></div>
+    </section>
+  </div>
+
+  <div id="document-backdrop" class="hidden">
+    <article class="document-reader" role="dialog" aria-modal="true" aria-labelledby="document-title">
+      <header class="document-reader-head">
+        <span class="document-stamp" id="document-stamp">MD</span>
+        <div class="document-heading"><h2 id="document-title"></h2><p id="document-subtitle"></p></div>
+        <button class="close" id="document-close" title="关闭">×</button>
+      </header>
+      <div class="document-reader-tools">
+        <select id="document-version" aria-label="选择文档版本"></select>
+        <button class="btn ghost active" type="button" id="document-rendered">阅读</button>
+        <button class="btn ghost" type="button" id="document-raw">原文</button>
+        <span class="document-tools-spacer"></span>
+        <button class="btn ghost" type="button" id="document-copy-link">复制链接</button>
+      </div>
+      <div class="document-version-note" id="document-version-note"></div>
+      <div class="document-scroll" id="document-scroll">
+        <div class="document-markdown" id="document-content"></div>
+        <iframe class="document-preview hidden" id="document-preview" title="HTML 交付页面" sandbox="allow-scripts allow-modals allow-popups allow-downloads" referrerpolicy="no-referrer"></iframe>
+        <pre class="document-raw hidden" id="document-raw-content"></pre>
+      </div>
+      <footer class="document-reader-foot">
+        <span class="document-source" id="document-source"></span>
+        <a class="btn ghost hidden" id="document-open-preview" target="_blank" rel="noopener noreferrer">新窗口打开 ↗</a>
+        <button class="btn ghost" type="button" id="document-copy-path">复制源路径</button>
+        <button class="btn ghost" type="button" id="document-download">下载 Markdown</button>
+      </footer>
+    </article>
   </div>
 
   <div id="toast" class="hidden" role="alert"></div>

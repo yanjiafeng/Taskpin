@@ -6,7 +6,7 @@ import { readFile } from 'node:fs/promises';
 import { watch } from 'node:fs';
 import { basename, dirname, join, normalize, extname } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { openDb, ensureDefaultProject, defaultDbPath, attachmentsDir as attachmentsDirOf, getSettings } from './db.mjs';
+import { openDb, ensureDefaultProject, defaultDbPath, attachmentsDir as attachmentsDirOf, documentsDir as documentsDirOf, getSettings } from './db.mjs';
 import { createApiHandler } from './api.mjs';
 import { createRunner } from './runner.mjs';
 import { createTunnel } from './tunnel.mjs';
@@ -54,7 +54,7 @@ function checkAuth(req, url, expected) {
   return timingSafeEqual(a, b);
 }
 
-export function createApp({ dbPath, spawnFn, port, attachmentsDir, quota, reapGraceMs, reapPollMs, compactionPollMs, kimiHome } = {}) {
+export function createApp({ dbPath, spawnFn, port, attachmentsDir, documentsDir, quota, reapGraceMs, reapPollMs, compactionPollMs, kimiHome } = {}) {
   const db = openDb(dbPath);
   ensureDefaultProject(db);
 
@@ -89,7 +89,8 @@ export function createApp({ dbPath, spawnFn, port, attachmentsDir, quota, reapGr
   const handleApi = createApiHandler({
     db, broadcast, runner, tunnel,
     attachmentsDir: attachmentsDir ?? attachmentsDirOf(resolvedDbPath),
-    quota: quota ?? createQuota(),
+    documentsDir: documentsDir ?? documentsDirOf(resolvedDbPath),
+    quota: quota ?? createQuota({ getGenispaceKey: () => getSettings(db).genispace_key }),
     // TTS 合成缓存放数据库目录旁（:memory: 测试库落到系统临时目录）
     tts: createTts({ cacheDir: resolvedDbPath === ':memory:' ? undefined : join(dirname(resolvedDbPath), 'tts-cache') }),
   });
