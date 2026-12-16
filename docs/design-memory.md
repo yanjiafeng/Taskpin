@@ -1,12 +1,14 @@
 # 项目记忆架构调研与推荐方案
 
-> 调研日期：2026-08-28。结论：保持文件式记忆路线，在其上补「索引 + 检索 + 遗忘」三层；不引入外部记忆服务/向量库。一期（索引+检索）与二期（遗忘）已实施（2026-08-28）；三期巩固未做。
+> 调研日期：2026-08-28。结论：保持文件式记忆路线，在其上补「索引 + 检索 + 遗忘 + 人工审核巩固」；不引入外部记忆服务/向量库。
+>
+> 2026-12-15 更新：`done` 不再自动追加记忆。已完成任务详情提供「整理记忆」——用户选择 Agent/模型并点击开始后才分析完整任务上下文；Agent 对照本项目已有记忆输出 `new / duplicate / update / conflict` 候选，用户逐条选择后才写入。覆盖有二次确认和 revision 并发保护；数据库 `memories` 是事实源，`.taskpin/TASKBOARD_MEMORY.md` 是可读镜像。
 
 ## 背景与现状
 
 Taskpin 的项目记忆现状：
 
-- 任务验收进 `done` 时，`server/db.mjs` 的 `appendProjectMemory` 把任务摘要按固定结构追加到**项目主目录** `.taskpin/` 下的 `TASKBOARD_MEMORY.md`（2026-08-28 起收纳进 `.taskpin/`，旧布局按需自动迁移）；
+- 2026-12-15 之前，任务验收进 `done` 时会把固定结构摘要自动追加到**项目主目录** `.taskpin/` 下的 `TASKBOARD_MEMORY.md`；现在改为由用户发起 Agent 分析、审核候选后按条目写入；
 - 执行/问答 prompt 约定 agent 开工前全量读该文件；
 - 纯追加、无轮转/截断/归档——只增不减（调研时 14 条 / 36KB，单次执行全量读入约占一万多 token）。
 
@@ -51,7 +53,7 @@ Taskpin 的项目记忆现状：
 
 ### 一期：索引 + 检索（收益/成本比最高的一步）
 
-- **存储层**：新增 `memories` 表（`id, project_id, task_id, summary, created_at, archived`），验收时与写 md 文件同事务落库（`appendProjectMemory` 里一并写）；`project_id` 列为隔离边界。
+- **存储层**：`memories` 表保存审核后的知识条目（`id, project_id, task_id, summary, created_at, archived, revision, updated_at, source_analysis_id`）；`project_id` 是强制隔离边界。`memory_analyses` 保存一次分析任务，`memory_candidates` 保存待审核候选及 `new / duplicate / update / conflict` 关系。
 - **检索层**：`taskctl memory search <关键词>` + 执行 prompt 注入改为「最近 N 条全文 + 检索命中条」替代全量读文件；自实现 BM25（JS 全量算分）。md 文件继续写——它是人类可读的权威副本，索引表是检索加速器，两者以索引表为准做查询、以 md 做审计。
 
 ### 二期：遗忘（防无限膨胀）

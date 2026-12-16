@@ -1,12 +1,15 @@
 // REST API 路由。统一 JSON 错误格式 {error: {code, message}}。
 import {
-  listProjects, createProject, updateProject, deleteProject, listTasks, getTaskWithComments,
+  listProjects, createProject, updateProject, deleteProject, listTasks, getTask, getTaskWithComments,
   createTask, updateTask, claimTask, addComment, trashTasks, restoreTasks, deleteTasks, getSettings, updateSettings,
   saveAttachments, mergeTasks, confirmMerge, cancelMerge, compactComments, DbError,
+  archiveTasks, unarchiveTasks, assertTaskWritable,
   listReviewSeen, markReviewSeen, registerDocument, listDocuments, getDocumentContent,
-  ATTACHMENT_MIME_EXT,
+  searchMemories, listProjectMemories, getMemoryReview, applyMemoryReview,
+  skipAllMemoryCandidates, assertNoMemoryAnalysisRunning, ATTACHMENT_MIME_EXT,
 } from './db.mjs';
 import { PROMPT_DEFAULTS, AUTO_CLAIM_PROMPT, getAgentOptions } from './runner.mjs';
+import { buildMemoryBrief } from './memory.mjs';
 import { readFile, rm } from 'node:fs/promises';
 import { join, normalize } from 'node:path';
 
@@ -49,9 +52,18 @@ const ERROR_STATUS = {
   CLAIM_CONFLICT: 409,
   RUN_IN_PROGRESS: 409,
   TASK_DELETED: 409,
+  TASK_ARCHIVED: 409,
   INVALID_TRANSITION: 422,
   DONE_REQUIRES_USER: 403,
   AGENT_DISABLED: 403,
+  MEMORY_ANALYSIS_IN_PROGRESS: 409,
+  MEMORY_ANALYSIS_NOT_RUNNING: 409,
+  MEMORY_ANALYSIS_NOT_COMPLETE: 409,
+  MEMORY_PROJECT_MISMATCH: 409,
+  MEMORY_CANDIDATE_RESOLVED: 409,
+  MEMORY_VERSION_CONFLICT: 409,
+  OVERWRITE_CONFIRM_REQUIRED: 409,
+  CONTEXT_CHANGED: 409,
   VALIDATION: 400,
 };
 
@@ -86,7 +98,7 @@ function readBody(req) {
   });
 }
 
-export function createApiHandler({ db, broadcast, runner, tunnel, attachmentsDir, documentsDir, quota, tts }) {
+export function createApiHandler({ db, broadcast, runner, tunnel, memoryAnalysis, attachmentsDir, documentsDir, quota, tts }) {
   function assertNotRunning(ids) {
     if (!Array.isArray(ids)) return;
     for (const id of ids) {
@@ -108,8 +120,9 @@ export function createApiHandler({ db, broadcast, runner, tunnel, attachmentsDir
   }
 
   return async function handleApi(req, res, url) {
-    const m = url.pathname.match(/^\/api\/tasks\/(\d+)(\/claim|\/comments|\/documents|\/execute|\/run|\/run\/output|\/merge-confirm|\/merge-cancel|\/review-seen|\/restore|\/permanent)?$/);
+    const m = url.pathname.match(/^\/api\/tasks\/(\d+)(\/claim|\/comments|\/documents|\/execute|\/run|\/run\/output|\/merge-confirm|\/merge-cancel|\/review-seen|\/restore|\/permanent|\/archive|\/unarchive|\/memory-review(?:\/start|\/apply|\/skip-all|\/cancel)?)?$/);
     const pm = url.pathname.match(/^\/api\/projects\/(\d+)$/);
+    const pmm = url.pathname.match(/^\/api\/projects\/(\d+)\/memories$/);
     const am = url.pathname.match(/^\/api\/attachments\/(\d+)\/([\w.-]+)$/);
     const dm = url.pathname.match(/^\/api\/documents\/(\d+)$/);
     const htmlPreview = url.pathname.match(/^\/api\/documents\/(\d+)\/preview$/);
@@ -139,6 +152,26 @@ export function createApiHandler({ db, broadcast, runner, tunnel, attachmentsDir
       // runs
       if (req.method === 'GET' && url.pathname === '/api/runs') {
         return sendJson(res, 200, runner.list());
+      }
+      // DSH 插件等沙箱执行器的只读项目记忆检索入口；项目 ID 是强制隔离边界
+      if (req.method === 'GET' && url.pathname === '/api/memories/search') {
+        const projectId = Number(url.searchParams.get('project_id'));
+        const query = (url.searchParams.get('q') || '').trim();
+        if (!Number.isInteger(projectId) || projectId <= 0) {
+          throw new DbError('VALIDATION', 'project_id 必须是正整数');
+        }
+        if (!query) throw new DbError('VALIDATION', 'q 不能为空');
+        if (query.length > 500) throw new DbError('VALIDATION', 'q 不能超过 500 字符');
+        const rawLimit = url.searchParams.get('limit');
+        const limit = rawLimit == null ? undefined : Number(rawLimit);
+        if (limit != null && (!Number.isInteger(limit) || limit < 1 || limit > 20)) {
+          throw new DbError('VALIDATION', 'limit 必须是 1~20 的整数');
+        }
+        return sendJson(res, 200, {
+          project_id: projectId,
+          query,
+          memories: searchMemories(db, projectId, query, limit == null ? {} : { limit }),
+        });
       }
       // 「待验收」未查看标记：已查看状态 {taskId: seen_at}，服务端共享给所有设备
       if (req.method === 'GET' && url.pathname === '/api/review-seen') {
@@ -215,6 +248,13 @@ export function createApiHandler({ db, broadcast, runner, tunnel, attachmentsDir
         broadcast('projects');
         return sendJson(res, 200, result);
       }
+      // 项目记忆审核页：同时展示当前生效和已归档记忆；project_id 是强制隔离边界。
+      if (pmm && req.method === 'GET') {
+        return sendJson(res, 200, {
+          project_id: Number(pmm[1]),
+          memories: listProjectMemories(db, Number(pmm[1])),
+        });
+      }
 
       // tunnel（cloudflared 快速隧道：状态/启动/停止/重新生成）
       if (req.method === 'GET' && url.pathname === '/api/tunnel') {
@@ -288,6 +328,9 @@ export function createApiHandler({ db, broadcast, runner, tunnel, attachmentsDir
       if (req.method === 'GET' && url.pathname === '/api/tasks/trash') {
         return sendJson(res, 200, listTasks(db, { deletedOnly: true, includeCanceled: true }));
       }
+      if (req.method === 'GET' && url.pathname === '/api/tasks/archive') {
+        return sendJson(res, 200, listTasks(db, { archivedOnly: true, includeCanceled: true }));
+      }
       if (req.method === 'POST' && url.pathname === '/api/tasks/trash-empty') {
         const ids = listTasks(db, { deletedOnly: true }).map((t) => t.id);
         const result = ids.length ? await purgeTasks(ids) : { deleted: 0 };
@@ -305,6 +348,18 @@ export function createApiHandler({ db, broadcast, runner, tunnel, attachmentsDir
       if (req.method === 'POST' && url.pathname === '/api/tasks/batch-restore') {
         const body = await readBody(req);
         const result = restoreTasks(db, body.ids);
+        broadcast();
+        return sendJson(res, 200, result);
+      }
+      if (req.method === 'POST' && url.pathname === '/api/tasks/batch-archive') {
+        const body = await readBody(req);
+        const result = archiveTasks(db, body.ids);
+        broadcast();
+        return sendJson(res, 200, result);
+      }
+      if (req.method === 'POST' && url.pathname === '/api/tasks/batch-unarchive') {
+        const body = await readBody(req);
+        const result = unarchiveTasks(db, body.ids);
         broadcast();
         return sendJson(res, 200, result);
       }
@@ -353,6 +408,16 @@ export function createApiHandler({ db, broadcast, runner, tunnel, attachmentsDir
           broadcast();
           return sendJson(res, 200, result);
         }
+        if (req.method === 'POST' && sub === '/archive') {
+          const result = archiveTasks(db, [id]);
+          broadcast();
+          return sendJson(res, 200, result);
+        }
+        if (req.method === 'POST' && sub === '/unarchive') {
+          const result = unarchiveTasks(db, [id]);
+          broadcast();
+          return sendJson(res, 200, result);
+        }
         if (req.method === 'DELETE' && sub === '/permanent') {
           const result = await purgeTasks([id]);
           broadcast();
@@ -366,9 +431,11 @@ export function createApiHandler({ db, broadcast, runner, tunnel, attachmentsDir
         }
         if (req.method === 'POST' && sub === '/claim') {
           const body = await readBody(req);
+          const current = getTask(db, id);
+          const memoryBrief = buildMemoryBrief(db, current.project_id, current);
           const task = claimTask(db, id, { threadId: body.thread_id ?? null });
           broadcast('tasks');
-          return sendJson(res, 200, task);
+          return sendJson(res, 200, { ...task, memory_brief: memoryBrief });
         }
         if (req.method === 'POST' && sub === '/execute') {
           const body = await readBody(req);
@@ -399,6 +466,50 @@ export function createApiHandler({ db, broadcast, runner, tunnel, attachmentsDir
           broadcast(); // 其它设备（手机/PC）经 SSE 同步摘掉未查看标记
           return sendJson(res, 200, seen);
         }
+        // 记忆审核：分析只读；候选必须由用户逐条选择后才写入项目记忆。
+        if (req.method === 'GET' && sub === '/memory-review') {
+          return sendJson(res, 200, getMemoryReview(db, id));
+        }
+        if (req.method === 'POST' && sub === '/memory-review/start') {
+          if (!memoryAnalysis) {
+            throw new DbError('VALIDATION', '记忆整理服务未启用');
+          }
+          const body = await readBody(req);
+          const agent = typeof body.agent === 'string' ? body.agent.trim() : '';
+          if (!agent) throw new DbError('VALIDATION', '必须选择用于整理记忆的 Agent');
+          const review = memoryAnalysis.start(id, {
+            agent,
+            model: typeof body.model === 'string' ? body.model.trim() || undefined : undefined,
+          });
+          broadcast();
+          return sendJson(res, 202, review);
+        }
+        if (req.method === 'POST' && sub === '/memory-review/cancel') {
+          if (!memoryAnalysis) throw new DbError('VALIDATION', '记忆整理服务未启用');
+          const review = memoryAnalysis.cancel(id);
+          broadcast();
+          return sendJson(res, 200, review);
+        }
+        if (req.method === 'POST' && sub === '/memory-review/apply') {
+          const body = await readBody(req);
+          const result = applyMemoryReview(db, id, {
+            analysisId: body.analysis_id == null ? null : Number(body.analysis_id),
+            selectedIds: Array.isArray(body.selected_ids) ? body.selected_ids.map(Number) : [],
+            confirmedIds: Array.isArray(body.confirmed_ids) ? body.confirmed_ids.map(Number) : [],
+          });
+          broadcast();
+          return sendJson(res, 200, result);
+        }
+        if (req.method === 'POST' && sub === '/memory-review/skip-all') {
+          const body = await readBody(req);
+          const result = skipAllMemoryCandidates(
+            db,
+            id,
+            body.analysis_id == null ? null : Number(body.analysis_id),
+          );
+          broadcast();
+          return sendJson(res, 200, result);
+        }
         if (req.method === 'POST' && sub === '/documents') {
           const body = await readBody(req);
           const document = registerDocument(db, id, {
@@ -410,6 +521,9 @@ export function createApiHandler({ db, broadcast, runner, tunnel, attachmentsDir
         }
         if (req.method === 'POST' && sub === '/comments') {
           const body = await readBody(req);
+          // 先做只读/归档校验，再落附件；否则请求失败会在磁盘留下没有评论引用的孤儿文件
+          assertTaskWritable(getTask(db, id), '评论');
+          assertNoMemoryAnalysisRunning(db, [id], '写评论');
           const images = saveAttachments(attachmentsDir, id, body.images);
           // author 外部入口只放行 user/agent；system 是服务端内部通知专用，外部伪造一律降级为 user
           const author = ['user', 'agent'].includes(body.author) ? body.author : 'user';

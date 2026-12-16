@@ -1,7 +1,8 @@
 // dsh-taskpin：Taskpin 任务看板对接插件。
-// 1) 给 dsh agent 注册五个模型可见的原生工具（taskboard_show / taskboard_comment /
-//    taskboard_update / taskboard_transition / taskboard_document），agent 执行看板任务时直接调工具回写看板，
-//    不必再通过 bash 拼 taskctl 命令。看板 API 走本机回环（Host 为 127.0.0.1 免认证），
+// 1) 给 dsh agent 注册六个模型可见的原生工具（taskboard_show / taskboard_memory_search /
+//    taskboard_comment / taskboard_update / taskboard_transition / taskboard_document），
+//    agent 执行看板任务时直接调工具检索记忆和回写看板，不必再通过 bash 拼 taskctl 命令。
+//    看板 API 走本机回环（Host 为 127.0.0.1 免认证），
 //    地址默认 http://127.0.0.1:47824，可用环境变量 TASKBOARD_API 覆盖。
 // 2) 进度上报：dsh headless 只在跑完后把最终答复打一次 stdout，执行过程全程静默，
 //    看板输出弹框因此一直「暂无可显示输出」。这里订阅 session/event 事件流，
@@ -118,6 +119,25 @@ export function apply(ctx) {
     async execute(args) {
       const qs = args.compact === false ? '' : '?compact=1';
       return JSON.stringify(await api('GET', `/api/tasks/${args.task_id}${qs}`));
+    },
+  }));
+
+  ctx.tools.register(defineTool({
+    name: 'taskboard_memory_search',
+    description: '检索指定项目的历史验收记忆（BM25 + 时间衰减）。执行任何看板任务前都必须先用任务标题、需求和验收标准提取 2-5 个关键词调用一次，再用 taskboard_comment 单独写以 [memory-check] 开头的核对评论。结果只来自 project_id 指定项目，不会跨项目检索。',
+    parameters: {
+      project_id: { type: 'integer', required: true, description: '任务所属项目 id（taskboard_show 返回的 project_id）' },
+      query: { type: 'string', required: true, description: '从任务内容提取的 2-5 个关键词，最长 500 字符' },
+      limit: { type: 'integer', description: '最多返回条数，默认 5，范围 1~20' },
+    },
+    output: { schema: { type: 'string' }, render: (_args, v) => asText(v) },
+    async execute(args) {
+      const qs = new URLSearchParams({
+        project_id: String(args.project_id),
+        q: args.query,
+      });
+      if (args.limit != null) qs.set('limit', String(args.limit));
+      return JSON.stringify(await api('GET', `/api/memories/search?${qs}`));
     },
   }));
 

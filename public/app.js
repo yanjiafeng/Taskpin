@@ -86,6 +86,9 @@ const state = {
   projectPanelOpen: false, // 多选面板展开状态（SSE/项目重载重渲时保持）
   tasks: [],
   documents: [], // 全部交付文档的索引（内容按需打开时加载）
+  archive: [], // 已完成且已归档的任务索引；只在归档库展示
+  archiveSelected: new Set(),
+  openArchiveTask: null,
   trash: [],
   trashSelected: new Set(),
   openDocument: null,
@@ -104,6 +107,18 @@ const state = {
   reviewSeen: {}, // 「待验收」已查看标记 {taskId: seen_at}，存服务端（review_seen 表），所有设备共享
 };
 localStorage.removeItem('taskboard_review_seen'); // 旧版本地缓存（localStorage 时代）一次性清理
+
+let memoryTaskId = null;
+let memoryReview = null;
+let memoryPollTimer = null;
+let memorySelected = new Set();
+let memoryConfirmed = new Set();
+let memorySelectionAnalysisId = null;
+let memoryRestart = false;
+let memoryLastError = '';
+let memoryMirrorWarning = '';
+let memoryAgentChoice = null;
+let memoryModelChoice = '';
 
 // 可参与合并融合的任务状态（与 server/db.mjs 的 MERGEABLE_STATUSES 保持一致；已取消/进行中除外）
 const MERGEABLE_STATUSES = ['backlog', 'todo', 'blocked', 'in_review', 'done'];
@@ -264,26 +279,31 @@ async function loadProjects() {
 async function loadTasks() {
   const qs = state.projectIds.length ? `project_id=${state.projectIds.join(',')}&` : '';
   // review-seen 单独容错：旧版服务进程（未重启）没这个接口时不拖垮整个看板加载，保持现有标记
-  const [tasks, runs, reviewSeen, documents, trash] = await Promise.all([
+  const [tasks, runs, reviewSeen, documents, trash, archive] = await Promise.all([
     api(`/api/tasks?${qs}include_canceled=1`),
     api('/api/runs'),
     api('/api/review-seen').catch(() => null),
     api('/api/documents').catch(() => null), // 旧版服务进程无文档接口时保持看板可用
     api('/api/tasks/trash').catch(() => null),
+    api('/api/tasks/archive').catch(() => null),
   ]);
   state.tasks = tasks;
   state.runs = new Map(runs.map((r) => [r.task_id, r]));
   if (reviewSeen) state.reviewSeen = reviewSeen;
   if (documents) state.documents = documents;
   if (trash) state.trash = trash;
+  if (archive) state.archive = archive;
   const visibleIds = new Set(tasks.map((t) => t.id));
   for (const id of state.selected) if (!visibleIds.has(id)) state.selected.delete(id);
   for (const id of state.trashSelected) if (!state.trash.some((t) => t.id === id)) state.trashSelected.delete(id);
+  for (const id of state.archiveSelected) if (!state.archive.some((t) => t.id === id)) state.archiveSelected.delete(id);
   $('#documents-count').textContent = String(state.documents.length);
+  $('#archive-count').textContent = String(state.archive.length);
   $('#trash-count').textContent = String(state.trash.length);
   renderBoard();
   updateBatchBar();
   if (!$('#trash-backdrop').classList.contains('hidden')) renderTrash();
+  if (!$('#archive-backdrop').classList.contains('hidden')) renderArchive();
   scheduleRunsPoll();
   if (state.openTaskId != null) await refreshDrawer();
 }
@@ -710,6 +730,438 @@ function closeDrawer() {
   $('#drawer').innerHTML = ''; // 同时丢弃残留输入，避免污染下一个打开的任务（见 openDrawer）
   $('#drawer').classList.add('hidden');
   $('#drawer-backdrop').classList.add('hidden');
+}
+
+// ---------- 已完成任务：整理项目记忆并由用户审核 ----------
+function clearMemoryPoll() {
+  if (memoryPollTimer) clearTimeout(memoryPollTimer);
+  memoryPollTimer = null;
+}
+
+function memoryEnabledAgents() {
+  return (state.settings.agents || []).filter((agent) => AGENT_OPTIONS_FALLBACK[agent] || state.agentOptions?.[agent]);
+}
+
+function memoryAgentOptions(agent) {
+  return state.agentOptions?.[agent] || AGENT_OPTIONS_FALLBACK[agent] || { models: [], defaultModel: null };
+}
+
+function ensureMemoryAgentChoice() {
+  const enabled = memoryEnabledAgents();
+  if (!enabled.includes(memoryAgentChoice)) memoryAgentChoice = enabled[0] || null;
+  const opts = memoryAgentChoice ? memoryAgentOptions(memoryAgentChoice) : { models: [] };
+  if (!(opts.models || []).some((model) => model.id === memoryModelChoice)) memoryModelChoice = '';
+}
+
+function syncMemorySelection() {
+  const analysis = memoryReview?.analysis;
+  if (!analysis) {
+    memorySelectionAnalysisId = null;
+    memorySelected = new Set();
+    memoryConfirmed = new Set();
+    return;
+  }
+  const pendingSelectable = (memoryReview.candidates || [])
+    .filter((candidate) => candidate.decision === 'pending' && candidate.relation !== 'duplicate')
+    .map((candidate) => candidate.id);
+  if (memorySelectionAnalysisId !== analysis.id) {
+    memorySelectionAnalysisId = analysis.id;
+    memorySelected = new Set(pendingSelectable);
+    memoryConfirmed = new Set();
+  } else {
+    memorySelected = new Set([...memorySelected].filter((id) => pendingSelectable.includes(id)));
+    const pendingIds = new Set((memoryReview.candidates || []).map((candidate) => candidate.id));
+    memoryConfirmed = new Set([...memoryConfirmed].filter((id) => pendingIds.has(id)));
+  }
+}
+
+function memoryRelationLabel(relation) {
+  return {
+    new: '新增',
+    duplicate: '已存在',
+    update: '补充',
+    conflict: '冲突',
+  }[relation] || relation;
+}
+
+function memoryDecisionLabel(decision) {
+  return {
+    pending: '待决定',
+    accepted: '已纳入',
+    skipped: '未纳入',
+  }[decision] || decision;
+}
+
+function memoryExistingHtml() {
+  const memories = memoryReview?.memories || [];
+  if (!memories.length) {
+    return `<div class="memory-column"><div class="memory-section-title">本项目已有记忆</div>
+      <div class="memory-empty" style="min-height:120px">这个项目还没有记忆</div></div>`;
+  }
+  const targetIds = new Set((memoryReview?.candidates || [])
+    .filter((candidate) => candidate.decision === 'pending')
+    .map((candidate) => candidate.target_memory_id)
+    .filter(Boolean));
+  return `<div class="memory-column">
+    <div class="memory-section-title">本项目已有记忆 · ${memories.length} 条（项目 #${memoryReview.task.project_id}）</div>
+    <div class="memory-existing-list">${memories.map((memory) => {
+      const heading = memory.summary.split('\n').find((line) => line.trim()) || `记忆 #${memory.id}`;
+      return `<details class="memory-existing${memory.archived ? ' archived' : ''}"${targetIds.has(memory.id) ? ' open' : ''}>
+        <summary class="memory-existing-head"><b>#${memory.id}</b><span>r${memory.revision}</span><span>${memory.archived ? '已归档' : '当前生效'}</span><span>${esc(heading.replace(/^#+\s*/, ''))}</span></summary>
+        <pre>${esc(memory.summary)}</pre>
+      </details>`;
+    }).join('')}</div>
+    <div class="memory-note">“补充/冲突”只覆盖这里列出的同项目记忆，不会读取或修改其他项目。</div>
+  </div>`;
+}
+
+function memoryCandidateHtml(candidate) {
+  const selectable = candidate.decision === 'pending' && candidate.relation !== 'duplicate';
+  const checked = selectable && memorySelected.has(candidate.id);
+  const target = candidate.target_memory_id
+    ? (memoryReview.memories || []).find((memory) => memory.id === candidate.target_memory_id)
+    : null;
+  const targetText = target?.summary || candidate.target_summary_snapshot || '';
+  return `<article class="memory-candidate rel-${esc(candidate.relation)}${candidate.decision !== 'pending' ? ' resolved' : ''}">
+    <div class="memory-candidate-head">
+      ${selectable
+        ? `<input type="checkbox" data-memory-select="${candidate.id}" ${checked ? 'checked' : ''} aria-label="选择纳入${esc(candidate.title)}">`
+        : '<span style="width:18px;flex:none"></span>'}
+      <div class="memory-candidate-title">${esc(candidate.title)}</div>
+      <span class="memory-relation rel-${esc(candidate.relation)}">${esc(memoryRelationLabel(candidate.relation))}</span>
+    </div>
+    <div class="memory-candidate-content">${esc(candidate.content)}</div>
+    ${candidate.reason ? `<div class="memory-candidate-meta"><b>为什么保留：</b>${esc(candidate.reason)}</div>` : ''}
+    ${candidate.evidence ? `<div class="memory-candidate-meta"><b>依据：</b>${esc(candidate.evidence)}</div>` : ''}
+    ${candidate.target_memory_id ? `<details class="memory-target" open>
+      <summary>将对照已有记忆 #${candidate.target_memory_id} · r${candidate.target_revision}</summary>
+      <pre>${esc(targetText)}</pre>
+      ${target && target.revision !== candidate.target_revision
+        ? `<div class="memory-candidate-meta">⚠ 当前 revision 已变为 r${target.revision}，应用时会被并发保护拒绝，请重新整理。</div>` : ''}
+    </details>` : ''}
+    ${candidate.decision !== 'pending' ? `<div class="memory-decision">${esc(memoryDecisionLabel(candidate.decision))}</div>` : ''}
+  </article>`;
+}
+
+function memoryStartPanelHtml() {
+  ensureMemoryAgentChoice();
+  const agents = memoryEnabledAgents();
+  if (!agents.length) return '<div class="memory-empty">设置页没有启用任何 Agent，无法整理记忆。</div>';
+  const opts = memoryAgentOptions(memoryAgentChoice);
+  const models = opts.models || [];
+  return `<div class="memory-start-panel">
+    <h3>选择整理工具</h3>
+    <div class="memory-form-grid">
+      <div class="memory-control"><label for="memory-agent">Agent</label>
+        <select id="memory-agent">${agents.map((agent) => `<option value="${esc(agent)}"${agent === memoryAgentChoice ? ' selected' : ''}>${esc(agent)}</option>`).join('')}</select>
+      </div>
+      <div class="memory-control${memoryAgentChoice === 'dsh' ? ' hidden' : ''}" id="memory-model-control"><label for="memory-model">模型</label>
+        <select id="memory-model"><option value="">默认（${esc(opts.defaultModel || '读 CLI 配置')}）</option>
+          ${models.map((model) => `<option value="${esc(model.id)}"${model.id === memoryModelChoice ? ' selected' : ''}>${esc(model.label || model.id)}</option>`).join('')}
+        </select>
+      </div>
+      <button type="button" class="btn primary" data-memory-action="start">开始分析</button>
+    </div>
+    <div class="memory-note">点击后才会启动分析。Agent 会读取完整描述、全部评论、附件和交付文档，只读分析，不会修改任务或直接写入记忆。${memoryAgentChoice === 'kimi' ? ' Kimi 无按次只读参数，只读要求由 Prompt 约束。' : ''}</div>
+  </div>`;
+}
+
+function memoryActionsHtml() {
+  const candidates = memoryReview?.candidates || [];
+  const pending = candidates.filter((candidate) => candidate.decision === 'pending');
+  const selectable = pending.filter((candidate) => candidate.relation !== 'duplicate');
+  const selected = selectable.filter((candidate) => memorySelected.has(candidate.id));
+  const overwriteCount = selected.filter((candidate) => ['update', 'conflict'].includes(candidate.relation)).length;
+  return `<div class="memory-actions">
+    <span class="memory-count">已选 ${selected.length} 条${overwriteCount ? ` · 其中 ${overwriteCount} 条会覆盖旧记忆` : ''}</span>
+    <button type="button" class="btn ghost" data-memory-action="select-all"${selectable.length ? '' : ' disabled'}>全选可纳入</button>
+    <button type="button" class="btn ghost" data-memory-action="restart">重新整理</button>
+    <span class="memory-spacer"></span>
+    <button type="button" class="btn ghost" data-memory-action="skip-all"${pending.length ? '' : ' disabled'}>全部不纳入</button>
+    <button type="button" class="btn primary" data-memory-action="apply"${selected.length && memoryReview.context_current ? '' : ' disabled'}>纳入选中 ${selected.length} 条</button>
+  </div>`;
+}
+
+function renderMemoryReview() {
+  const body = $('#memory-body');
+  if (!body) return;
+  const task = state.openTask;
+  $('#memory-subtitle').textContent = task
+    ? `#${task.id} ${task.title} · 项目 #${task.project_id}`
+    : '从已完成任务提炼可复用知识，由你决定纳入哪些';
+  if (!memoryReview) {
+    body.innerHTML = memoryLastError
+      ? `<div class="memory-error">${esc(memoryLastError)}</div>`
+      : '<div class="memory-loading"><div class="memory-spinner"></div><strong>正在读取整理结果…</strong></div>';
+    return;
+  }
+  const analysis = memoryReview.analysis;
+  const status = analysis?.status || null;
+  const running = status === 'running';
+  const completed = status === 'completed';
+  const terminal = ['failed', 'cancelled', 'interrupted'].includes(status);
+  let html = `<div class="memory-intro">整理只生成候选；勾选并点击“纳入选中”后才写入。分析会考虑本项目已有记忆，自动区分新增、已存在、补充和冲突；补充/冲突覆盖前还会再确认一次。</div>`;
+  if (memoryLastError) html += `<div class="memory-error">${esc(memoryLastError)}</div>`;
+  if (memoryMirrorWarning) html += `<div class="memory-warning">${esc(memoryMirrorWarning)}</div>`;
+  if (analysis?.error) html += `<div class="memory-error">上次整理未完成：${esc(analysis.error)}</div>`;
+
+  if (running) {
+    html += `<div class="memory-run-card">
+      <div class="memory-spinner"></div>
+      <div><strong>正在分析完整任务上下文</strong><div class="memory-note">${esc(analysis.agent)}${analysis.model ? ` · ${esc(analysis.model)}` : ''} · 已用时 ${fmtElapsed(analysis.created_at)}</div></div>
+      <span class="memory-spacer"></span>
+      <button type="button" class="btn danger" data-memory-action="cancel">取消分析</button>
+    </div>`;
+    html += `<div class="memory-column"><div class="memory-section-title">分析期间任务会临时锁定写操作</div>
+      <div class="memory-note">关闭弹窗不会取消分析；稍后重新打开“整理记忆”可继续查看。分析完成后任务解锁，候选等待你审核。</div></div>`;
+  }
+
+  if (!analysis || terminal || (completed && memoryRestart)) {
+    html += memoryStartPanelHtml();
+  }
+
+  if (completed && !memoryRestart) {
+    if (!memoryReview.context_current) {
+      html += '<div class="memory-warning">任务描述、评论或其他上下文在整理后发生了变化，本次候选不能应用。请重新整理。</div>';
+    }
+    const candidates = memoryReview.candidates || [];
+    const candidateHtml = candidates.length
+      ? candidates.map(memoryCandidateHtml).join('')
+      : '<div class="memory-empty" style="min-height:150px">没有提炼出适合跨任务复用的记忆。你可以重新整理，或直接结束。</div>';
+    html += `<div class="memory-layout">
+      <div class="memory-column">
+        <div class="memory-section-title">候选记忆 · ${candidates.length} 条</div>
+        <div class="memory-candidate-list">${candidateHtml}</div>
+      </div>
+      ${memoryExistingHtml()}
+    </div>`;
+    html += memoryActionsHtml();
+  } else if (!running) {
+    html += `<div class="memory-layout"><div class="memory-column"><div class="memory-section-title">还没有候选</div>
+      <div class="memory-note">点击“开始分析”后才会启动 Agent，不会自动消耗模型额度。</div></div>
+      ${memoryExistingHtml()}</div>`;
+  }
+  body.innerHTML = html;
+}
+
+function scheduleMemoryPoll() {
+  clearMemoryPoll();
+  if (!memoryReview || memoryReview.analysis?.status !== 'running') return;
+  memoryPollTimer = setTimeout(async () => {
+    memoryPollTimer = null;
+    if (!memoryTaskId || $('#memory-backdrop').classList.contains('hidden')) return;
+    try {
+      const review = await api(`/api/tasks/${memoryTaskId}/memory-review`);
+      if (review.analysis?.id !== memoryReview.analysis?.id || review.analysis?.status !== 'running') {
+        memoryReview = review;
+        syncMemorySelection();
+        renderMemoryReview();
+        scheduleMemoryPoll();
+        scheduleReload();
+      } else {
+        memoryReview = review;
+        renderMemoryReview();
+        scheduleMemoryPoll();
+      }
+    } catch (err) {
+      memoryLastError = err.message;
+      renderMemoryReview();
+    }
+  }, 2000);
+}
+
+async function refreshMemoryReview() {
+  if (!memoryTaskId) return;
+  try {
+    const review = await api(`/api/tasks/${memoryTaskId}/memory-review`);
+    memoryReview = review;
+    memoryLastError = '';
+    syncMemorySelection();
+    renderMemoryReview();
+    scheduleMemoryPoll();
+  } catch (err) {
+    memoryLastError = err.message;
+    renderMemoryReview();
+  }
+}
+
+async function openMemoryReview(taskId) {
+  memoryTaskId = taskId;
+  memoryReview = null;
+  memoryLastError = '';
+  memoryMirrorWarning = '';
+  memoryRestart = false;
+  memorySelectionAnalysisId = null;
+  memorySelected = new Set();
+  memoryConfirmed = new Set();
+  renderMemoryReview();
+  $('#memory-backdrop').classList.remove('hidden');
+  await refreshMemoryReview();
+}
+
+function closeMemoryReview() {
+  clearMemoryPoll();
+  $('#memory-backdrop').classList.add('hidden');
+  memoryTaskId = null;
+  memoryReview = null;
+  memoryRestart = false;
+  memoryLastError = '';
+  memoryMirrorWarning = '';
+}
+
+async function startMemoryAnalysis(btn) {
+  ensureMemoryAgentChoice();
+  const agent = $('#memory-agent')?.value || memoryAgentChoice;
+  if (!agent) return toast('没有可用的 Agent', 'error');
+  const model = $('#memory-model')?.value || '';
+  await withLoading(btn, async () => {
+    try {
+      const body = { agent };
+      if (model) body.model = model;
+      memoryReview = await api(`/api/tasks/${memoryTaskId}/memory-review/start`, { method: 'POST', body });
+      memoryRestart = false;
+      memoryLastError = '';
+      memoryMirrorWarning = '';
+      syncMemorySelection();
+      renderMemoryReview();
+      scheduleMemoryPoll();
+      scheduleReload();
+    } catch (err) {
+      memoryLastError = err.message;
+      renderMemoryReview();
+    }
+  });
+}
+
+async function applySelectedMemoryCandidates(btn) {
+  const candidates = (memoryReview?.candidates || []).filter((candidate) => (
+    candidate.decision === 'pending'
+    && candidate.relation !== 'duplicate'
+    && memorySelected.has(candidate.id)
+  ));
+  if (!candidates.length) return toast('先勾选要纳入的记忆');
+  const overwrites = candidates.filter((candidate) => ['update', 'conflict'].includes(candidate.relation));
+  if (overwrites.length) {
+    const ok = await confirmDlg(
+      `将覆盖 ${overwrites.length} 条已有记忆：\n${overwrites.map((candidate) => `#${candidate.target_memory_id} · ${candidate.title}`).join('\n')}\n\n覆盖后 revision 会加一，原内容被新知识替换。确认继续？`,
+      { okText: '确认覆盖并纳入', danger: true },
+    );
+    if (!ok) return;
+    for (const candidate of overwrites) memoryConfirmed.add(candidate.id);
+  }
+  await withLoading(btn, async () => {
+    try {
+      const result = await api(`/api/tasks/${memoryTaskId}/memory-review/apply`, {
+        method: 'POST',
+        body: {
+          analysis_id: memoryReview.analysis.id,
+          selected_ids: candidates.map((candidate) => candidate.id),
+          confirmed_ids: candidates.filter((candidate) => memoryConfirmed.has(candidate.id)).map((candidate) => candidate.id),
+        },
+      });
+      memoryReview = result.review;
+      memoryMirrorWarning = result.mirror_warning || '';
+      memoryLastError = '';
+      syncMemorySelection();
+      renderMemoryReview();
+      scheduleReload();
+      toast(`已纳入 ${result.applied} 条项目记忆`);
+    } catch (err) {
+      memoryLastError = err.message;
+      renderMemoryReview();
+    }
+  });
+}
+
+async function skipAllMemoryCandidates(btn) {
+  const pending = (memoryReview?.candidates || []).filter((candidate) => candidate.decision === 'pending');
+  if (!pending.length) return toast('没有待处理的候选');
+  const ok = await confirmDlg(`把本次 ${pending.length} 条候选全部标为“不纳入”？不会写入任何记忆。`, { okText: '全部不纳入' });
+  if (!ok) return;
+  await withLoading(btn, async () => {
+    try {
+      const result = await api(`/api/tasks/${memoryTaskId}/memory-review/skip-all`, {
+        method: 'POST',
+        body: { analysis_id: memoryReview.analysis.id },
+      });
+      memoryReview = result.review;
+      memoryMirrorWarning = '';
+      memoryLastError = '';
+      syncMemorySelection();
+      renderMemoryReview();
+      toast('本次候选已全部跳过');
+    } catch (err) {
+      memoryLastError = err.message;
+      renderMemoryReview();
+    }
+  });
+}
+
+async function cancelMemoryAnalysis(btn) {
+  const ok = await confirmDlg('取消本次记忆整理？已生成的分析结果会丢弃，任务会解锁。', { okText: '取消分析', danger: true });
+  if (!ok) return;
+  await withLoading(btn, async () => {
+    try {
+      memoryReview = await api(`/api/tasks/${memoryTaskId}/memory-review/cancel`, { method: 'POST' });
+      memoryLastError = '';
+      syncMemorySelection();
+      renderMemoryReview();
+      scheduleMemoryPoll();
+      scheduleReload();
+      toast('记忆整理已取消');
+    } catch (err) {
+      memoryLastError = err.message;
+      renderMemoryReview();
+    }
+  });
+}
+
+function bindMemoryReviewUi() {
+  $('#memory-close').onclick = closeMemoryReview;
+  $('#memory-backdrop').addEventListener('click', (event) => {
+    if (event.target === $('#memory-backdrop')) closeMemoryReview();
+  });
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && !$('#memory-backdrop').classList.contains('hidden')) closeMemoryReview();
+  });
+  $('#memory-body').addEventListener('change', (event) => {
+    const checkbox = event.target.closest('[data-memory-select]');
+    if (checkbox) {
+      const id = Number(checkbox.dataset.memorySelect);
+      if (checkbox.checked) memorySelected.add(id);
+      else memorySelected.delete(id);
+      memoryConfirmed.delete(id);
+      renderMemoryReview();
+      return;
+    }
+    if (event.target.id === 'memory-agent') {
+      memoryAgentChoice = event.target.value;
+      memoryModelChoice = '';
+      renderMemoryReview();
+    } else if (event.target.id === 'memory-model') {
+      memoryModelChoice = event.target.value;
+    }
+  });
+  $('#memory-body').addEventListener('click', (event) => {
+    const button = event.target.closest('[data-memory-action]');
+    if (!button) return;
+    const action = button.dataset.memoryAction;
+    if (action === 'start') startMemoryAnalysis(button);
+    else if (action === 'cancel') cancelMemoryAnalysis(button);
+    else if (action === 'apply') applySelectedMemoryCandidates(button);
+    else if (action === 'skip-all') skipAllMemoryCandidates(button);
+    else if (action === 'restart') {
+      memoryRestart = true;
+      memoryLastError = '';
+      memoryMirrorWarning = '';
+      renderMemoryReview();
+    } else if (action === 'select-all') {
+      memorySelected = new Set((memoryReview?.candidates || [])
+        .filter((candidate) => candidate.decision === 'pending' && candidate.relation !== 'duplicate')
+        .map((candidate) => candidate.id));
+      renderMemoryReview();
+    }
+  });
 }
 
 // ---------- 语音播报（免费、不烧 token；双链路） ----------
@@ -1256,6 +1708,209 @@ function closeTrash() {
   $('#trash-btn').focus({ preventScroll: true });
 }
 
+// ---------- 归档库：独立只读历史，不混入主看板 ----------
+function openArchive() {
+  const project = $('#archive-project');
+  const selectedProject = project.value;
+  project.innerHTML = '<option value="">全部项目</option>'
+    + state.projects.map((p) => `<option value="${p.id}">${esc(p.name)}</option>`).join('');
+  project.value = state.projects.some((p) => String(p.id) === selectedProject) ? selectedProject : '';
+  renderArchive();
+  $('#archive-backdrop').classList.remove('hidden');
+  setTimeout(() => $('#archive-search').focus({ preventScroll: true }), 50);
+}
+
+function closeArchive() {
+  $('#archive-backdrop').classList.add('hidden');
+  state.archiveSelected.clear();
+  $('#archive-btn').focus({ preventScroll: true });
+}
+
+function filteredArchive() {
+  const q = $('#archive-search').value.trim().toLowerCase();
+  const projectId = Number($('#archive-project').value) || null;
+  return state.archive.filter((t) => {
+    if (projectId && t.project_id !== projectId) return false;
+    return !q || `#${t.id} ${t.title}`.toLowerCase().includes(q);
+  });
+}
+
+function renderArchive() {
+  const rows = filteredArchive();
+  const selectedCount = state.archiveSelected.size;
+  $('#archive-total').textContent = `${state.archive.length} 个任务`;
+  $('#archive-selected').textContent = `已选 ${selectedCount} 个`;
+  $('#archive-restore-selected').disabled = selectedCount === 0;
+  $('#archive-trash-selected').disabled = selectedCount === 0;
+  const allSelected = rows.length > 0 && rows.every((t) => state.archiveSelected.has(t.id));
+  $('#archive-select-all').textContent = allSelected ? '取消全选当前结果' : '全选当前结果';
+  $('#archive-select-all').disabled = rows.length === 0;
+  $('#archive-list').innerHTML = rows.length ? rows.map((t) => {
+    const projectName = t.project_name || state.projects.find((p) => p.id === t.project_id)?.name || `项目 ${t.project_id}`;
+    return `
+      <div class="archive-row">
+        <label class="trash-check" title="选择 #${t.id} ${esc(t.title)}"><input type="checkbox" data-archive-select="${t.id}"${state.archiveSelected.has(t.id) ? ' checked' : ''}></label>
+        <button type="button" class="archive-main" data-archive-open="${t.id}">
+          <strong>#${t.id} ${esc(t.title)}</strong>
+          <span>${esc(projectName)} · 归档于 ${esc(fmtLocal(t.archived_at))} · ${t.comment_count || 0} 条评论 · ${t.document_count || 0} 份交付</span>
+        </button>
+        <div class="archive-row-actions">
+          <button class="btn ghost" data-archive-restore="${t.id}">恢复</button>
+          <button class="btn danger" data-archive-trash="${t.id}">移入回收站</button>
+        </div>
+      </div>`;
+  }).join('') : '<div class="documents-empty">归档库是空的<br><small>已完成任务不会自动归档；可在验收时选择「验收并归档」，或在已完成详情里「仅归档」</small></div>';
+}
+
+let archiveDetailReturnFocus = null;
+let archiveDetailRequestSeq = 0;
+
+function openArchiveTask(id, trigger) {
+  const requestSeq = ++archiveDetailRequestSeq;
+  archiveDetailReturnFocus = trigger || document.activeElement;
+  state.openArchiveTask = null;
+  $('#archive-detail-title').textContent = '正在读取归档任务…';
+  $('#archive-detail-subtitle').textContent = `#${id}`;
+  $('#archive-detail-meta').innerHTML = '';
+  $('#archive-detail-scroll').innerHTML = '<div class="document-loading" role="status"><strong>正在读取历史记录</strong><span>评论、附件与交付文档加载完成后即可查看</span></div>';
+  $('#archive-detail-note').textContent = '归档任务只读；恢复后可继续修改或重新规划。';
+  $('#archive-detail-restore').disabled = true;
+  $('#archive-detail-trash').disabled = true;
+  $('#archive-detail-backdrop').classList.remove('hidden');
+  $('#archive-detail-close').focus({ preventScroll: true });
+  api(`/api/tasks/${id}`).then((task) => {
+    if (requestSeq !== archiveDetailRequestSeq) return;
+    state.openArchiveTask = task;
+    renderArchiveDetail(task);
+  }).catch((err) => {
+    if (requestSeq !== archiveDetailRequestSeq) return;
+    closeArchiveDetail();
+    toast(err.message, 'error');
+  });
+}
+
+function closeArchiveDetail() {
+  archiveDetailRequestSeq += 1;
+  $('#archive-detail-backdrop').classList.add('hidden');
+  $('#archive-detail-scroll').innerHTML = '';
+  state.openArchiveTask = null;
+  const target = archiveDetailReturnFocus;
+  archiveDetailReturnFocus = null;
+  if (target?.isConnected) target.focus({ preventScroll: true });
+}
+
+function archiveCommentHtml(c, task) {
+  const linkedDocument = c.document_id ? (task.documents || []).find((d) => d.id === c.document_id) : null;
+  const isMemoryCheck = c.author === 'agent' && c.body.trimStart().startsWith('[memory-check]');
+  const imgHtml = [];
+  const fileHtml = [];
+  for (const it of c.images || []) {
+    const att = typeof it === 'string'
+      ? { path: it, name: it.split('/').pop(), mime: /\.(png|jpe?g|gif|webp)$/i.test(it) ? 'image/' : '' }
+      : it;
+    const src = `/api/attachments/${att.path}${tokenQS()}`;
+    if ((att.mime || '').startsWith('image/')) {
+      imgHtml.push(`<img class="comment-img" src="${src}" alt="${esc(att.name || '附图')}" loading="lazy">`);
+    } else {
+      const ext = (att.name.split('.').pop() || 'file').toLowerCase();
+      fileHtml.push(`<a class="file-card" href="${src}" download title="下载 ${esc(att.name)}">
+        <span class="file-ext ${extClass(ext)}">${esc(ext)}</span>
+        <span class="file-meta"><span class="file-name">${esc(att.name)}</span><span class="file-sub">${fmtSize(att.size)}</span></span>
+        <span class="file-dl">⬇</span></a>`);
+    }
+  }
+  return `
+    <div class="comment archive-comment${isMemoryCheck ? ' memory-check' : ''}${c.author === 'system' ? ' from-system' : ''}">
+      <div class="who">
+        <span class="author ${esc(c.author)}">${c.author === 'agent' ? 'Agent' : c.author === 'system' ? '系统' : '用户'}</span>
+        ${isMemoryCheck ? '<span class="memory-badge">🧠 记忆核对</span>' : ''}
+        <span>${esc(fmtLocal(c.created_at))}</span>
+      </div>
+      <div class="body">${md(c.body)}</div>
+      ${imgHtml.length ? `<div class="comment-imgs">${imgHtml.join('')}</div>` : ''}
+      ${fileHtml.length ? `<div class="comment-files">${fileHtml.join('')}</div>` : ''}
+      ${linkedDocument ? `<div class="comment-documents">${documentCardHtml(linkedDocument)}</div>` : ''}
+    </div>`;
+}
+
+function renderArchiveDetail(task) {
+  $('#archive-detail-title').textContent = `#${task.id} ${task.title}`;
+  $('#archive-detail-subtitle').textContent = `${task.project_name || `项目 ${task.project_id}`} · 已完成任务 · 归档后只读`;
+  const tags = (() => {
+    try { return Array.isArray(JSON.parse(task.tags || '[]')) ? JSON.parse(task.tags || '[]') : []; }
+    catch { return []; }
+  })();
+  $('#archive-detail-meta').innerHTML = [
+    '<span class="archive-status">✓ 已完成</span>',
+    `<span>归档于 ${esc(fmtLocal(task.archived_at))}</span>`,
+    `<span>版本 ${task.version}</span>`,
+    ...tags.map((tag) => `<span class="archive-tag">#${esc(tag)}</span>`),
+  ].join('');
+  const description = task.description?.trim()
+    ? `<div class="archive-markdown">${md(task.description)}</div>`
+    : '<div class="archive-empty-note">未填写任务描述</div>';
+  const comments = task.comments?.length
+    ? task.comments.map((c) => archiveCommentHtml(c, task)).join('')
+    : '<div class="archive-empty-note">暂无评论记录</div>';
+  const documents = task.documents?.length
+    ? `<div class="task-doc-list">${task.documents.map(documentCardHtml).join('')}</div>`
+    : '<div class="archive-empty-note">没有登记交付文档或页面</div>';
+  $('#archive-detail-scroll').innerHTML = `
+    <section class="archive-section">
+      <div class="archive-section-head"><h3>任务说明</h3></div>
+      ${description}
+    </section>
+    <section class="archive-section">
+      <div class="archive-section-head"><h3>历史评论</h3><span>${task.comments?.length || 0} 条</span></div>
+      <div class="archive-comments">${comments}</div>
+    </section>
+    <section class="archive-section">
+      <div class="archive-section-head"><h3>交付文档与页面</h3><span>${task.documents?.length || 0} 份</span></div>
+      ${documents}
+    </section>`;
+  $('#archive-detail-note').textContent = '归档任务只读；恢复后回到主看板「已完成」列。';
+  $('#archive-detail-restore').disabled = false;
+  $('#archive-detail-trash').disabled = false;
+  $('#archive-detail-scroll').querySelectorAll('.comment-img').forEach((img) => {
+    img.onclick = () => openLightbox(img.src);
+  });
+  $('#archive-detail-close').focus({ preventScroll: true });
+}
+
+async function restoreArchive(ids, btn) {
+  if (!ids.length) return;
+  await withLoading(btn, async () => {
+    try {
+      await api('/api/tasks/batch-unarchive', { method: 'POST', body: { ids } });
+      for (const id of ids) state.archiveSelected.delete(id);
+      if (state.openArchiveTask && ids.includes(state.openArchiveTask.id)) closeArchiveDetail();
+      toast(`已恢复 ${ids.length} 个任务到「已完成」`);
+      await loadTasks();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+}
+
+async function trashArchived(ids, btn) {
+  if (!ids.length) return;
+  const message = ids.length === 1
+    ? `把归档任务 #${ids[0]} 移入回收站？之后仍可从回收站恢复。`
+    : `把选中的 ${ids.length} 个归档任务移入回收站？之后仍可从回收站恢复。`;
+  if (!(await confirmDlg(message, { okText: '移入回收站', danger: true }))) return;
+  await withLoading(btn, async () => {
+    try {
+      await api('/api/tasks/batch-delete', { method: 'POST', body: { ids } });
+      for (const id of ids) state.archiveSelected.delete(id);
+      if (state.openArchiveTask && ids.includes(state.openArchiveTask.id)) closeArchiveDetail();
+      toast(`已将 ${ids.length} 个归档任务移入回收站`);
+      await loadTasks();
+    } catch (err) {
+      toast(err.message, 'error');
+    }
+  });
+}
+
 function filteredTrash() {
   const q = $('#trash-search').value.trim().toLowerCase();
   const projectId = Number($('#trash-project').value) || null;
@@ -1515,12 +2170,25 @@ function renderDrawer() {
   const curTags = tagDraft ?? taskTags;
   const targets = TRANSITIONS[t.status] || [];
   const moveBtns = targets.filter((s) => s !== 'done').map((s) => (
-    `<button class="btn" data-move="${s}" data-target="${s}">移到「${STATUS_META[s].label}」</button>`
+    `<button class="btn ghost drawer-state-btn${s === 'canceled' ? ' danger' : ''}" data-move="${s}" data-target="${s}">→ ${STATUS_META[s].label}</button>`
   )).join('');
+  const transitionHtml = moveBtns
+    ? `<div class="drawer-state-grid">${moveBtns}</div>`
+    : '<div class="drawer-action-empty">当前状态没有可用的流转操作</div>';
   const acceptBtn = targets.includes('done')
-    ? '<button class="btn accept-btn" data-accept="1">✓ 验收完成</button>' : '';
+    ? `<div class="accept-actions">
+        <button class="btn accept-btn" data-accept="only">✓ 仅验收</button>
+        <button class="btn accept-btn accept-archive-btn" data-accept="archive">📦 验收并归档</button>
+      </div>` : '';
+  const doneActionButtons = [];
+  if (t.status === 'done' && !t.archived_at && !t.deleted_at) {
+    doneActionButtons.push('<button class="btn drawer-utility-btn memory-only-btn" id="d-memory"><span>🧠</span><span><b>整理记忆</b><small>审核可复用的项目知识</small></span></button>');
+    doneActionButtons.push('<button class="btn drawer-utility-btn archive-only-btn" id="d-archive"><span>📦</span><span><b>仅归档</b><small>移出看板，保留历史</small></span></button>');
+  }
+  const doneActionsHtml = doneActionButtons.length
+    ? `<div class="drawer-utility-grid">${doneActionButtons.join('')}</div>` : '';
   const delBtn = t.status !== 'in_progress' && !state.runs.has(t.id) && !t.deleted_at
-    ? '<button class="btn danger" id="d-del">🗑 移入回收站</button>' : '';
+    ? '<button class="btn ghost drawer-danger-link" id="d-del">🗑 移入回收站</button>' : '';
   // 融合草案（merged_from 非空且未取消）：确认/放弃大多走隐式信号——执行本任务=确认（源任务自动取消）、
   // 取消本任务=放弃（源任务保留）；下面两个显式按钮是不执行/不动状态时的快捷操作
   let mergeDraftHtml = '';
@@ -1529,7 +2197,7 @@ function renderDrawer() {
     if (Array.isArray(mf) && mf.length && t.status !== 'canceled') {
       mergeDraftHtml = `<div class="d-sec">合并融合</div>
         <div class="settings-hint">本任务由 ${mf.map((s) => `#${s.id}`).join(' ')} 合并而来的草案。验收融合结果后直接「▶ 执行」即确认合并（源任务自动取消，不可恢复）；觉得融合的不行就取消本任务，源任务自动保留。也可以手动：</div>
-        <div class="row status-actions">
+        <div class="row status-actions drawer-merge-actions">
           <button class="btn primary" id="d-merge-confirm">✓ 确认合并</button>
           <button class="btn ghost" id="d-merge-cancel">✕ 放弃合并</button>
         </div>`;
@@ -1565,6 +2233,7 @@ function renderDrawer() {
   const commentHtml = (c) => {
     const linkedDocument = c.document_id ? (t.documents || []).find((d) => d.id === c.document_id) : null;
     const isQuestion = c.author === 'agent' && c.body.trimStart().startsWith('[提问]');
+    const isMemoryCheck = c.author === 'agent' && c.body.trimStart().startsWith('[memory-check]');
     // 上下文压缩护栏的系统提示（预警/达到停止阈值/历史压缩提示）：红框醒目，普通系统通知仍是灰字虚框
     const isCompaction = c.author === 'system' && c.body.includes('压缩');
     // 附件分流渲染：图片内联缩略图（点开灯箱），文件渲染为可下载的纸条文件卡。
@@ -1588,8 +2257,8 @@ function renderDrawer() {
       }
     }
     return `
-    <div class="comment${isQuestion ? ' question' : ''}${isCompaction ? ' compaction' : ''}${c.author === 'user' ? ' from-user' : ''}${c.author === 'system' ? ' from-system' : ''}">
-      <div class="who"><span class="author ${esc(c.author)}">${c.author === 'agent' ? 'Agent' : c.author === 'system' ? '系统' : '用户'}</span>${isQuestion ? '<span class="q-badge">等你答复</span>' : ''}${isCompaction ? '<span class="comp-badge">⚠ 上下文压缩</span>' : ''}<span>${esc(fmtLocal(c.created_at))}</span></div>
+    <div class="comment${isQuestion ? ' question' : ''}${isMemoryCheck ? ' memory-check' : ''}${isCompaction ? ' compaction' : ''}${c.author === 'user' ? ' from-user' : ''}${c.author === 'system' ? ' from-system' : ''}">
+      <div class="who"><span class="author ${esc(c.author)}">${c.author === 'agent' ? 'Agent' : c.author === 'system' ? '系统' : '用户'}</span>${isQuestion ? '<span class="q-badge">等你答复</span>' : ''}${isMemoryCheck ? '<span class="memory-badge">🧠 记忆核对</span>' : ''}${isCompaction ? '<span class="comp-badge">⚠ 上下文压缩</span>' : ''}<span>${esc(fmtLocal(c.created_at))}</span></div>
       <div class="body">${md(c.body)}</div>
       ${imgHtml.length ? `<div class="comment-imgs">${imgHtml.join('')}</div>` : ''}
       ${fileHtml.length ? `<div class="comment-files">${fileHtml.join('')}</div>` : ''}
@@ -1674,12 +2343,18 @@ function renderDrawer() {
           ${curTags.map((x) => `<span class="d-tag" data-tag="${esc(x)}">#${esc(x)}<button type="button" class="d-tag-x" title="删除标签">×</button></span>`).join('')}
           <input id="d-tag-input" placeholder="回车或逗号添加" maxlength="20">
         </div>
-        <div class="row"><button class="btn primary" id="d-save">保存修改</button></div>
+        <div class="drawer-save-row"><span>修改后统一保存</span><button class="btn primary" id="d-save">保存修改</button></div>
         ${taskDocumentsHtml}
-        <div class="d-sec">状态操作</div>
-        <div class="row status-actions">${moveBtns || '<span style="color:var(--text-dim)">终态，无可用操作</span>'}</div>
-        ${acceptBtn}
-        ${delBtn}
+        <div class="d-sec">状态与操作</div>
+        <div class="drawer-action-panel">
+          <div class="drawer-action-block">
+            <div class="drawer-action-caption">流转到</div>
+            ${transitionHtml}
+          </div>
+          ${acceptBtn ? `<div class="drawer-action-block drawer-primary-block"><div class="drawer-action-caption">完成验收</div>${acceptBtn}</div>` : ''}
+          ${doneActionsHtml ? `<div class="drawer-action-block"><div class="drawer-action-caption">完成后的管理</div>${doneActionsHtml}</div>` : ''}
+          ${delBtn ? `<div class="drawer-danger-row">${delBtn}</div>` : ''}
+        </div>
         ${mergeDraftHtml}
         <div class="version-info">version ${t.version}${t.thread_id ? ` · thread ${esc(t.thread_id)}` : ''} · 更新于 ${esc(fmtLocal(t.updated_at))}</div>
         ${execLine ? `<div class="version-info">${esc(execLine)}</div>` : ''}
@@ -1818,14 +2493,27 @@ function renderDrawer() {
       }
     });
   });
-  $('#drawer').querySelector('[data-accept]')?.addEventListener('click', (e) => {
-    withLoading(e.currentTarget, async () => {
+  $('#drawer').querySelectorAll('[data-accept]').forEach((btn) => {
+    btn.onclick = () => withLoading(btn, async () => {
+      const archiveAfter = btn.dataset.accept === 'archive';
       try {
         await api(`/api/tasks/${t.id}`, {
           method: 'PATCH',
           body: { version: state.openTask.version, status: 'done', by: 'user' },
         });
-        toast('已验收 ✓');
+        if (archiveAfter) {
+          try {
+            await api(`/api/tasks/${t.id}/archive`, { method: 'POST' });
+            toast('已验收并归档 📦');
+          } catch (err) {
+            toast(`已验收，但归档失败：${err.message}`, 'error');
+            closeDrawer();
+            scheduleReload();
+            return;
+          }
+        } else {
+          toast('已验收 ✓');
+        }
         closeDrawer(); // 验收 = 任务完结，关掉明细页回看板
         scheduleReload();
       } catch (err) {
@@ -1834,6 +2522,23 @@ function renderDrawer() {
       }
     });
   });
+  $('#d-archive')?.addEventListener('click', (e) => {
+    const btn = e.currentTarget;
+    confirmDlg(`归档任务 #${t.id}？归档后只读，可从归档库恢复到「已完成」。`, { okText: '仅归档' }).then((ok) => {
+      if (!ok) return;
+      withLoading(btn, async () => {
+        try {
+          await api(`/api/tasks/${t.id}/archive`, { method: 'POST' });
+          toast('任务已归档 📦');
+          closeDrawer();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+        scheduleReload();
+      });
+    });
+  });
+  $('#d-memory')?.addEventListener('click', () => openMemoryReview(t.id));
   // 抽屉内执行/停止：复用卡片的执行面板与停止接口
   $('#d-exec')?.addEventListener('click', () => openRunSheet(t.id));
   // 融合草案：确认合并（源任务全部取消，不可恢复）/ 放弃合并（草案取消，源任务不动）
@@ -2453,6 +3158,7 @@ document.addEventListener('visibilitychange', () => {
 
 // ---------- 入口 ----------
 function init() {
+  bindMemoryReviewUi();
   $('#toggle-canceled').checked = state.showCanceled;
   $('#toggle-canceled').onchange = (e) => {
     state.showCanceled = e.target.checked;
@@ -2546,6 +3252,8 @@ function init() {
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
     if (!$('#document-backdrop').classList.contains('hidden')) closeDocument();
+    else if (!$('#archive-detail-backdrop').classList.contains('hidden')) closeArchiveDetail();
+    else if (!$('#archive-backdrop').classList.contains('hidden')) closeArchive();
     else if (!$('#documents-backdrop').classList.contains('hidden')) closeDocumentsLibrary();
     else if (!$('#trash-backdrop').classList.contains('hidden')) closeTrash();
   });
@@ -2586,6 +3294,47 @@ function init() {
     if (restore) restoreTrash([Number(restore.dataset.trashRestore)], restore);
     if (purge) purgeTrash([Number(purge.dataset.trashPurge)], purge);
   });
+  // 归档库：独立只读历史；恢复到已完成或移入回收站后才重新进入可写生命周期
+  $('#archive-btn').onclick = openArchive;
+  $('#archive-close').onclick = closeArchive;
+  $('#archive-search').addEventListener('input', renderArchive);
+  $('#archive-project').addEventListener('change', renderArchive);
+  $('#archive-select-all').onclick = () => {
+    const rows = filteredArchive();
+    const allSelected = rows.length > 0 && rows.every((t) => state.archiveSelected.has(t.id));
+    for (const t of rows) {
+      if (allSelected) state.archiveSelected.delete(t.id);
+      else state.archiveSelected.add(t.id);
+    }
+    renderArchive();
+  };
+  $('#archive-restore-selected').onclick = (e) => restoreArchive([...state.archiveSelected], e.currentTarget);
+  $('#archive-trash-selected').onclick = (e) => trashArchived([...state.archiveSelected], e.currentTarget);
+  $('#archive-list').addEventListener('change', (e) => {
+    const checkbox = e.target.closest('[data-archive-select]');
+    if (!checkbox) return;
+    const id = Number(checkbox.dataset.archiveSelect);
+    if (checkbox.checked) state.archiveSelected.add(id);
+    else state.archiveSelected.delete(id);
+    renderArchive();
+  });
+  $('#archive-list').addEventListener('click', (e) => {
+    const open = e.target.closest('[data-archive-open]');
+    const restore = e.target.closest('[data-archive-restore]');
+    const trash = e.target.closest('[data-archive-trash]');
+    if (open) openArchiveTask(Number(open.dataset.archiveOpen), open);
+    if (restore) restoreArchive([Number(restore.dataset.archiveRestore)], restore);
+    if (trash) trashArchived([Number(trash.dataset.archiveTrash)], trash);
+  });
+  $('#archive-detail-close').onclick = closeArchiveDetail;
+  $('#archive-detail-restore').onclick = (e) => {
+    const task = state.openArchiveTask;
+    if (task) restoreArchive([task.id], e.currentTarget);
+  };
+  $('#archive-detail-trash').onclick = (e) => {
+    const task = state.openArchiveTask;
+    if (task) trashArchived([task.id], e.currentTarget);
+  };
   $('#settings-close').onclick = closeSettings;
   // 额度胶囊：顶栏常驻，hover/点按展开明细浮层，启动自动拉取 + 每 30 分钟静默刷新
   const quotaWrap = $('#quota-pill-wrap');

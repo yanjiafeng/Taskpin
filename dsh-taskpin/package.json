@@ -1,7 +1,7 @@
 {
   "name": "dsh-taskpin",
   "version": "0.1.0",
-  "description": "Taskpin 任务看板对接插件：为 dsh agent 提供 taskboard_show / taskboard_comment / taskboard_transition 原生工具",
+  "description": "Taskpin 任务看板对接插件：为 dsh agent 提供六种任务查看、项目记忆检索与看板回写原生工具",
   "type": "module",
   "main": "index.js",
   "dsh": {

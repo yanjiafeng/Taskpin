@@ -37,7 +37,7 @@ test('完整任务流：建任务 → 认领 → 交付 → 验收', async () =>
   const { data: projects } = await req('GET', '/api/projects');
   assert.equal(projects.length, 1);
 
-  // 验收（done）会写项目记忆，主目录隔离到临时目录
+  // 验收（done）不再自动写记忆；主目录隔离到临时目录
   const tmpMain = mkdtempSync(join(tmpdir(), 'tb-flow-'));
   await req('PATCH', `/api/projects/${projects[0].id}`, { main_dir: tmpMain });
 
@@ -82,10 +82,10 @@ test('完整任务流：建任务 → 认领 → 交付 → 验收', async () =>
   assert.equal(detail.data.comments.length, 1);
   assert.equal(detail.data.comments[0].body, '验收通过');
 
-  // 验收时主目录 .taskpin/ 下生成了项目记忆
-  const { readFileSync } = await import('node:fs');
-  const mem = readFileSync(join(tmpMain, '.taskpin', 'TASKBOARD_MEMORY.md'), 'utf8');
-  assert.match(mem, new RegExp(`## #${task.id} API 任务`));
+  // 验收本身不再自动写记忆；必须从“整理记忆”审核后纳入。
+  const memories = await req('GET', `/api/projects/${projects[0].id}/memories`);
+  assert.equal(memories.status, 200);
+  assert.deepEqual(memories.data.memories, []);
   rmSync(tmpMain, { recursive: true, force: true });
 });
 
@@ -506,6 +506,133 @@ test('回收站 API：任意非执行中状态移入、恢复、批量彻底删�
   assert.deepEqual((await req('POST', '/api/tasks/trash-empty')).data, { deleted: 0 });
 });
 
+test('归档 API：仅完成可归档、批量原子回滚、默认隐藏、恢复与回收站独立', async () => {
+  const { EventEmitter } = await import('node:events');
+  const root = mkdtempSync(join(tmpdir(), 'tb-api-archive-'));
+  const attachmentsRoot = join(root, 'attachments');
+  const docsRoot = join(root, 'documents');
+  const procs = [];
+  const fakeSpawn = (cmd, args, opts) => {
+    const p = new EventEmitter();
+    p.pid = 76000 + procs.length;
+    p.stdout = new EventEmitter();
+    p.stderr = new EventEmitter();
+    p.kill = () => { p.killed = true; p.emit('exit', 143); };
+    procs.push({ proc: p, cmd, args, opts });
+    return p;
+  };
+  const app = createApp({
+    dbPath: ':memory:',
+    attachmentsDir: attachmentsRoot,
+    documentsDir: docsRoot,
+    spawnFn: fakeSpawn,
+  });
+  const srv = app.server;
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const b = `http://127.0.0.1:${srv.address().port}`;
+  const rq = async (method, path, body) => {
+    const res = await fetch(b + path, {
+      method,
+      headers: body ? { 'content-type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, data: await res.json().catch(() => null) };
+  };
+  const complete = async (title) => {
+    const task = (await rq('POST', '/api/tasks', { project_id: 1, title })).data;
+    const claimed = (await rq('POST', `/api/tasks/${task.id}/claim`)).data;
+    const review = (await rq('PATCH', `/api/tasks/${task.id}`, { version: claimed.version, status: 'in_review' })).data;
+    return (await rq('PATCH', `/api/tasks/${task.id}`, { version: review.version, status: 'done', by: 'user' })).data;
+  };
+  try {
+    await rq('PATCH', '/api/projects/1', { main_dir: root });
+    const done1 = await complete('归档任务一');
+    const done2 = await complete('归档任务二');
+    const pending = (await rq('POST', '/api/tasks', { project_id: 1, title: '未完成任务' })).data;
+
+    writeFileSync(join(root, 'archive-report.md'), '# 历史交付\n');
+    const doc = (await rq('POST', `/api/tasks/${done1.id}/documents`, {
+      path: join(root, 'archive-report.md'),
+      title: '归档交付',
+    })).data;
+
+    // 批量中混入未完成任务：整批失败，前面已处理的完成任务也必须回滚
+    const rejected = await rq('POST', '/api/tasks/batch-archive', { ids: [done1.id, pending.id] });
+    assert.equal(rejected.status, 422);
+    assert.equal(rejected.data.error.code, 'INVALID_TRANSITION');
+    assert.equal((await rq('GET', `/api/tasks/${done1.id}`)).data.archived_at, null);
+
+    const archived = await rq('POST', '/api/tasks/batch-archive', { ids: [done1.id, done2.id] });
+    assert.equal(archived.status, 200);
+    assert.deepEqual(archived.data, { archived: 2 });
+    const archiveList = (await rq('GET', '/api/tasks/archive')).data;
+    assert.deepEqual(archiveList.map((t) => t.id).sort((a, b) => a - b), [done1.id, done2.id].sort((a, b) => a - b));
+    const visible = (await rq('GET', '/api/tasks?include_canceled=1')).data;
+    assert.ok(!visible.some((t) => t.id === done1.id || t.id === done2.id));
+
+    // 归档任务的详情、评论、附件、文档快照仍可查看；全局文档库默认隐藏
+    const detail = (await rq('GET', `/api/tasks/${done1.id}`)).data;
+    assert.equal(detail.status, 'done');
+    assert.ok(detail.archived_at);
+    assert.equal(detail.documents[0].id, doc.id);
+    assert.equal((await rq('GET', '/api/documents?project_id=1')).data.some((d) => d.id === doc.id), false);
+
+    // 业务写入口一律拒绝；执行在认领/流转/spawn 之前拦截
+    const update = await rq('PATCH', `/api/tasks/${done1.id}`, { version: detail.version, title: '禁止修改' });
+    assert.equal(update.status, 409);
+    assert.equal(update.data.error.code, 'TASK_ARCHIVED');
+    const claim = await rq('POST', `/api/tasks/${done1.id}/claim`);
+    assert.equal(claim.status, 409);
+    assert.equal(claim.data.error.code, 'TASK_ARCHIVED');
+    const execute = await rq('POST', `/api/tasks/${done1.id}/execute`, { agent: 'codex' });
+    assert.equal(execute.status, 409);
+    assert.equal(execute.data.error.code, 'TASK_ARCHIVED');
+    assert.equal(procs.length, 0);
+
+    // 评论附件在写盘前拒绝，不能留下没有评论引用的孤儿文件
+    const comment = await rq('POST', `/api/tasks/${done1.id}/comments`, {
+      body: '归档后不能评论',
+      images: [{ name: 'pixel.png', data: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=' }],
+    });
+    assert.equal(comment.status, 409);
+    assert.equal(comment.data.error.code, 'TASK_ARCHIVED');
+    assert.equal(existsSync(join(attachmentsRoot, String(done1.id))), false);
+
+    writeFileSync(join(root, 'archive-report.md'), '# 禁止新增版本\n');
+    const register = await rq('POST', `/api/tasks/${done1.id}/documents`, { path: join(root, 'archive-report.md') });
+    assert.equal(register.status, 409);
+    assert.equal(register.data.error.code, 'TASK_ARCHIVED');
+    assert.equal((await rq('GET', `/api/tasks/${done1.id}`)).data.documents[0].versions.length, 1);
+
+    // 单个恢复；批量恢复。恢复后仍是已完成，并回到主看板
+    const unarchiveOne = await rq('POST', `/api/tasks/${done1.id}/unarchive`);
+    assert.equal(unarchiveOne.status, 200);
+    assert.deepEqual(unarchiveOne.data, { unarchived: 1 });
+    const restoredOne = (await rq('GET', `/api/tasks/${done1.id}`)).data;
+    assert.equal(restoredOne.archived_at, null);
+    assert.equal(restoredOne.status, 'done');
+    assert.ok((await rq('GET', '/api/tasks?include_canceled=1')).data.some((t) => t.id === done1.id));
+    const unarchiveMany = await rq('POST', '/api/tasks/batch-unarchive', { ids: [done2.id] });
+    assert.deepEqual(unarchiveMany.data, { unarchived: 1 });
+
+    // 归档与回收站独立：归档任务可移入回收站，恢复后仍归档，再取消归档回主看板
+    await rq('POST', `/api/tasks/${done1.id}/archive`);
+    const trashed = await rq('DELETE', `/api/tasks/${done1.id}`);
+    assert.equal(trashed.status, 200);
+    assert.equal((await rq('GET', '/api/tasks/archive')).data.some((t) => t.id === done1.id), false);
+    assert.ok((await rq('GET', '/api/tasks/trash')).data.some((t) => t.id === done1.id));
+    await rq('POST', `/api/tasks/${done1.id}/restore`);
+    assert.ok((await rq('GET', `/api/tasks/${done1.id}`)).data.archived_at);
+    await rq('POST', `/api/tasks/${done1.id}/unarchive`);
+    const final = (await rq('GET', `/api/tasks/${done1.id}`)).data;
+    assert.equal(final.archived_at, null);
+    assert.equal(final.status, 'done');
+  } finally {
+    srv.close();
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 test('彻底删除：回收站保留附件与文档快照，永久删除后清理文件', async () => {
   const root = mkdtempSync(join(tmpdir(), 'tb-purge-files-'));
   const attachmentsRoot = join(root, 'attachments');
@@ -769,7 +896,10 @@ test('execute：启动、查重、停止、退出写评论', async () => {
     assert.deepEqual(procs[11].args.slice(0, 2), ['--profile', 'headless']);
     assert.equal(procs[11].opts.env.DSH_PERMISSION_MODE, 'danger-full-access');
     assert.ok(procs[11].args[2].includes('taskboard_show'));
-    assert.ok(procs[11].args[2].includes('taskboard_update')); // dsh 提示含四个工具（qa/merge 写回描述靠它）
+    assert.ok(procs[11].args[2].includes('taskboard_memory_search'));
+    assert.ok(procs[11].args[2].includes('[memory-check]'));
+    assert.ok(!procs[11].args[2].includes('taskctl memory search')); // dsh 沙箱改走插件工具
+    assert.ok(procs[11].args[2].includes('taskboard_update')); // qa/merge 写回描述靠它
     assert.ok(!procs[11].args.includes('--resume'));
     procs[11].proc.stdout.emit('data', Buffer.from('完成了\n'));
     procs[11].proc.emit('exit', 0);
@@ -1551,7 +1681,7 @@ test('残留进程超时自动回收：交付后进程不退 → 宽限期后 SI
   }
 });
 
-test('续跑瘦身：同 agent 续跑的 prompt 不注入项目记忆，新会话仍注入', async () => {
+test('项目记忆强制核对：新会话、续跑、跨 Agent、问答、融合和自定义模板都注入', async () => {
   const { EventEmitter } = await import('node:events');
   const procs = [];
   const fakeSpawn = (cmd, args, opts) => {
@@ -1563,7 +1693,11 @@ test('续跑瘦身：同 agent 续跑的 prompt 不注入项目记忆，新会�
     procs.push({ proc: p, cmd, args, opts });
     return p;
   };
-  const app = createApp({ dbPath: ':memory:', spawnFn: fakeSpawn, reapGraceMs: 60_000 });
+  const app = createApp({
+    dbPath: ':memory:',
+    spawnFn: fakeSpawn,
+    reapGraceMs: 60_000,
+  });
   const srv = app.server;
   await new Promise((r) => srv.listen(0, '127.0.0.1', r));
   const b = `http://127.0.0.1:${srv.address().port}`;
@@ -1575,27 +1709,115 @@ test('续跑瘦身：同 agent 续跑的 prompt 不注入项目记忆，新会�
     });
     return { status: res.status, data: await res.json().catch(() => null) };
   };
+  const lastPrompt = () => procs.at(-1).args.at(-1);
+  const assertMemoryPrompt = (prompt, label) => {
+    assert.ok(prompt.includes('项目记忆'), `${label} 应注入项目记忆节`);
+    assert.ok(prompt.includes('[memory-check]'), `${label} 应注入核对协议`);
+    assert.ok(prompt.includes('memory search --project'), `${label} 应要求执行项目级记忆检索`);
+    assert.ok(prompt.includes('记忆种子：蓝图约束'), `${label} 应包含已验收任务的实际记忆`);
+  };
+  const finishLast = () => procs.at(-1).proc.emit('exit', 0);
+  const tmpMain = mkdtempSync(join(tmpdir(), 'tb-memory-prompt-'));
   try {
-    await rq('PATCH', '/api/projects/1', { main_dir: mkdtempSync(join(tmpdir(), 'tb-slim-')) });
-    const t = (await rq('POST', '/api/tasks', { project_id: 1, title: '瘦身任务' })).data;
-    // 预设同 agent 会话 id → 再执行走 resume 模板
-    await rq('PATCH', `/api/tasks/${t.id}`, { version: 1, thread_id: 'kimi:session_test123' });
-    await rq('POST', `/api/tasks/${t.id}/execute`, { agent: 'kimi' });
-    const resumePrompt = procs[0].args[procs[0].args.length - 1];
-    assert.ok(resumePrompt.includes('继续看板任务')); // resume 模板
-    assert.ok(resumePrompt.includes('show --compact')); // resume 改用 compact 读评论
-    assert.ok(!resumePrompt.includes('（本项目已验收任务的记忆')); // 续跑不注入记忆节（模板文字提及不算）
-    procs[0].proc.emit('exit', 0);
+    await rq('PATCH', '/api/projects/1', { main_dir: tmpMain });
 
-    // 跨 agent（新会话）仍注入记忆节
-    const t2 = (await rq('POST', '/api/tasks', { project_id: 1, title: '瘦身任务2' })).data;
-    await rq('PATCH', `/api/tasks/${t2.id}`, { version: 1, thread_id: 'kimi:session_test123' });
-    await rq('POST', `/api/tasks/${t2.id}/execute`, { agent: 'codex' });
-    const newPrompt = procs[1].args[procs[1].args.length - 1];
-    assert.ok(newPrompt.includes('项目记忆'));
-    procs[1].proc.emit('exit', 0);
+    // 先验收一条种子任务，再经审核写入一条真实项目记忆（done 本身不自动写）
+    const seed = (await rq('POST', '/api/tasks', { project_id: 1, title: '记忆种子：蓝图约束' })).data;
+    const seedClaim = (await rq('POST', `/api/tasks/${seed.id}/claim`)).data;
+    const seedReview = (await rq('PATCH', `/api/tasks/${seed.id}`, {
+      version: seedClaim.version,
+      status: 'in_review',
+    })).data;
+    const seedDone = await rq('PATCH', `/api/tasks/${seed.id}`, {
+      version: seedReview.version,
+      status: 'done',
+      by: 'user',
+    });
+    assert.equal(seedDone.status, 200);
+    app.db.prepare('INSERT INTO memories (project_id, task_id, summary, created_at, archived) VALUES (?, ?, ?, ?, 0)')
+      .run(1, seed.id, '## 记忆种子：蓝图约束\n项目使用蓝图约束。', new Date().toISOString());
+
+    // 只读检索 API 与 DSH 插件共用；项目 ID 是强制隔离边界
+    const memorySearch = await rq('GET', `/api/memories/search?project_id=1&q=${encodeURIComponent('蓝图 约束')}&limit=3`);
+    assert.equal(memorySearch.status, 200);
+    assert.equal(memorySearch.data.project_id, 1);
+    assert.equal(memorySearch.data.memories.length, 1);
+    assert.ok(memorySearch.data.memories[0].summary.includes('记忆种子：蓝图约束'));
+    assert.ok(memorySearch.data.memories[0].score > 0);
+    const isolatedProject = await rq('POST', '/api/projects', { name: '记忆隔离项目' });
+    const isolatedSearch = await rq('GET', `/api/memories/search?project_id=${isolatedProject.data.id}&q=${encodeURIComponent('蓝图约束')}`);
+    assert.equal(isolatedSearch.status, 200);
+    assert.deepEqual(isolatedSearch.data.memories, []);
+    assert.equal((await rq('GET', '/api/memories/search?project_id=0&q=x')).status, 400);
+    assert.equal((await rq('GET', '/api/memories/search?project_id=1&q=')).status, 400);
+    assert.equal((await rq('GET', '/api/memories/search?project_id=1&q=x&limit=21')).status, 400);
+
+    // DSH 不能执行 taskctl：协议必须改用插件检索和评论工具
+    const dshTask = (await rq('POST', '/api/tasks', { project_id: 1, title: 'DSH 记忆核对' })).data;
+    const dshRun = await rq('POST', `/api/tasks/${dshTask.id}/execute`, { agent: 'dsh' });
+    assert.equal(dshRun.status, 202);
+    assert.ok(lastPrompt().includes('taskboard_memory_search'));
+    assert.ok(lastPrompt().includes('taskboard_comment'));
+    assert.ok(lastPrompt().includes('未发现与本任务相关的项目记忆'));
+    assert.ok(!lastPrompt().includes('taskctl memory search'));
+    finishLast();
+
+    // 同 Agent 续跑：继续要求重新检索并核对项目记忆
+    const resumeTask = (await rq('POST', '/api/tasks', { project_id: 1, title: '续跑核对' })).data;
+    await rq('PATCH', `/api/tasks/${resumeTask.id}`, { version: 1, thread_id: 'kimi:session_memory_check' });
+    const resume = await rq('POST', `/api/tasks/${resumeTask.id}/execute`, { agent: 'kimi' });
+    assert.equal(resume.status, 202);
+    assert.ok(lastPrompt().includes('继续看板任务'));
+    assertMemoryPrompt(lastPrompt(), '同 Agent 续跑');
+    finishLast();
+
+    // 跨 Agent 无法续跑，新会话同样注入
+    const crossTask = (await rq('POST', '/api/tasks', { project_id: 1, title: '跨 Agent 核对' })).data;
+    await rq('PATCH', `/api/tasks/${crossTask.id}`, { version: 1, thread_id: 'kimi:session_cross_agent' });
+    const cross = await rq('POST', `/api/tasks/${crossTask.id}/execute`, { agent: 'codex' });
+    assert.equal(cross.status, 202);
+    assertMemoryPrompt(lastPrompt(), '跨 Agent');
+    finishLast();
+
+    // 问答模式也必须先核对记忆
+    const qaTask = (await rq('POST', '/api/tasks', { project_id: 1, title: '问答核对' })).data;
+    const qa = await rq('POST', `/api/tasks/${qaTask.id}/execute`, { agent: 'codex', mode: 'qa' });
+    assert.equal(qa.status, 202);
+    assert.ok(lastPrompt().includes('只讨论不实现'));
+    assertMemoryPrompt(lastPrompt(), '问答模式');
+    finishLast();
+
+    // 融合模式由 /api/tasks/merge 自动拉起，同样注入
+    const mergeA = (await rq('POST', '/api/tasks', { project_id: 1, title: '融合来源 A' })).data;
+    const mergeB = (await rq('POST', '/api/tasks', { project_id: 1, title: '融合来源 B' })).data;
+    const merged = await rq('POST', '/api/tasks/merge', { ids: [mergeA.id, mergeB.id], agent: 'codex' });
+    assert.equal(merged.status, 201);
+    assert.ok(merged.data.run);
+    assertMemoryPrompt(lastPrompt(), '融合模式');
+    finishLast();
+
+    // 设置页覆盖的自定义模板也必须自动追加记忆与协议
+    const custom = await rq('PATCH', '/api/settings', {
+      prompt_new: '自定义执行模板 {{task_id}}，CLI={{tctl}}',
+    });
+    assert.equal(custom.status, 200);
+    const customTask = (await rq('POST', '/api/tasks', { project_id: 1, title: '自定义模板核对' })).data;
+    const customRun = await rq('POST', `/api/tasks/${customTask.id}/execute`, { agent: 'codex' });
+    assert.equal(customRun.status, 202);
+    assert.ok(lastPrompt().includes('自定义执行模板'));
+    assertMemoryPrompt(lastPrompt(), '自定义模板');
+    finishLast();
+
+    // claim 返回可直接消费的 memory_brief，常驻 Agent 不必再猜项目 ID
+    const claimTask = (await rq('POST', '/api/tasks', { project_id: 1, title: '认领摘要核对' })).data;
+    const claimed = await rq('POST', `/api/tasks/${claimTask.id}/claim`);
+    assert.equal(claimed.status, 200);
+    assert.ok(claimed.data.memory_brief.includes('项目记忆'));
+    assert.ok(claimed.data.memory_brief.includes('[memory-check]'));
+    assert.ok(claimed.data.memory_brief.includes('记忆种子：蓝图约束'));
   } finally {
     srv.close();
+    rmSync(tmpMain, { recursive: true, force: true });
   }
 });
 
@@ -1866,5 +2088,133 @@ test('HTML 交付页面 API：直链外壳、不可变版本、原始快照与�
     assert.ok(library.data.some((d) => d.id === first.data.id && d.kind === 'html' && d.preview_url));
   } finally {
     rmSync(mainDir, { recursive: true, force: true });
+  }
+});
+
+test('记忆审核 API：手动开始、运行锁、项目记忆列表、纳入候选与取消', async () => {
+  const { EventEmitter } = await import('node:events');
+  const root = mkdtempSync(join(tmpdir(), 'tb-memory-api-'));
+  const attachmentsDir = join(root, 'attachments');
+  const documentsDir = join(root, 'documents');
+  mkdirSync(attachmentsDir, { recursive: true });
+  mkdirSync(documentsDir, { recursive: true });
+  const procs = [];
+  const fakeSpawn = (cmd, args, opts) => {
+    const proc = new EventEmitter();
+    proc.pid = 92000 + procs.length;
+    proc.stdout = new EventEmitter();
+    proc.stderr = new EventEmitter();
+    proc.killed = false;
+    proc.kill = () => {
+      proc.killed = true;
+      setTimeout(() => proc.emit('close', 143, 'SIGTERM'), 0);
+    };
+    procs.push({ cmd, args, opts, proc });
+    return proc;
+  };
+  const app = createApp({
+    dbPath: ':memory:',
+    spawnFn: fakeSpawn,
+    attachmentsDir,
+    documentsDir,
+  });
+  const srv = app.server;
+  await new Promise((resolve, reject) => {
+    srv.once('error', reject);
+    srv.listen(0, '127.0.0.1', resolve);
+  });
+  const b = `http://127.0.0.1:${srv.address().port}`;
+  const rq = async (method, path, body) => {
+    const res = await fetch(b + path, {
+      method,
+      headers: body ? { 'content-type': 'application/json' } : {},
+      body: body ? JSON.stringify(body) : undefined,
+    });
+    return { status: res.status, data: await res.json().catch(() => null) };
+  };
+  const promptOfLast = () => procs.at(-1).args.at(-1);
+  try {
+    const main = join(root, 'main');
+    await rq('PATCH', '/api/projects/1', { main_dir: main });
+    const task = (await rq('POST', '/api/tasks', {
+      project_id: 1,
+      title: '记忆审核 API 任务',
+      description: '验收标准：保留稳定的重试规则。',
+    })).data;
+    let current = (await rq('POST', `/api/tasks/${task.id}/claim`)).data;
+    current = (await rq('PATCH', `/api/tasks/${task.id}`, {
+      version: current.version,
+      status: 'in_review',
+    })).data;
+    current = (await rq('PATCH', `/api/tasks/${task.id}`, {
+      version: current.version,
+      status: 'done',
+      by: 'user',
+    })).data;
+
+    const p2 = (await rq('POST', '/api/projects', { name: '隔离项目' })).data;
+    const ts = new Date().toISOString();
+    app.db.prepare('INSERT INTO memories (project_id, task_id, summary, created_at, archived) VALUES (?, ?, ?, ?, 0)')
+      .run(1, task.id, '## 现有重试规则\n失败最多重试两次。', ts);
+    app.db.prepare('INSERT INTO memories (project_id, task_id, summary, created_at, archived) VALUES (?, ?, ?, ?, 0)')
+      .run(p2.id, task.id, '## 其他项目秘密\n不得进入项目 1。', ts);
+
+    const notDone = (await rq('POST', '/api/tasks', { project_id: 1, title: '未完成' })).data;
+    const invalid = await rq('POST', `/api/tasks/${notDone.id}/memory-review/start`, { agent: 'codex' });
+    assert.equal(invalid.status, 422);
+    assert.equal(invalid.data.error.code, 'INVALID_TRANSITION');
+    assert.equal((await rq('POST', `/api/tasks/${task.id}/memory-review/start`, {})).status, 400);
+
+    const started = await rq('POST', `/api/tasks/${task.id}/memory-review/start`, { agent: 'codex', model: 'gpt-test' });
+    assert.equal(started.status, 202);
+    assert.equal(started.data.analysis.status, 'running');
+    assert.match(promptOfLast(), /现有重试规则/);
+    assert.match(promptOfLast(), /验收标准：保留稳定的重试规则/);
+    assert.doesNotMatch(promptOfLast(), /其他项目秘密/);
+    const locked = await rq('POST', `/api/tasks/${task.id}/comments`, { author: 'user', body: '运行中不能写' });
+    assert.equal(locked.status, 409);
+    assert.equal(locked.data.error.code, 'MEMORY_ANALYSIS_IN_PROGRESS');
+
+    const items = [{
+      title: '失败重试上限',
+      content: '失败最多重试两次，并保留最后一次错误。',
+      reason: '稳定业务规则',
+      relation: 'new',
+      evidence: '任务描述；用户验收',
+    }];
+    const message = JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text: JSON.stringify({ items }) } });
+    procs[0].proc.stdout.emit('data', Buffer.from(`${message}\n`));
+    procs[0].proc.emit('close', 0, null);
+    let review;
+    for (let i = 0; i < 50; i += 1) {
+      review = (await rq('GET', `/api/tasks/${task.id}/memory-review`)).data;
+      if (review.analysis?.status === 'completed') break;
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal(review.analysis.status, 'completed');
+    assert.equal(review.memories.length, 1);
+    assert.equal(review.candidates.length, 1);
+    assert.deepEqual((await rq('GET', '/api/projects/1/memories')).data.memories.map((memory) => memory.summary), ['## 现有重试规则\n失败最多重试两次。']);
+
+    const applied = await rq('POST', `/api/tasks/${task.id}/memory-review/apply`, {
+      analysis_id: review.analysis.id,
+      selected_ids: [review.candidates[0].id],
+      confirmed_ids: [],
+    });
+    assert.equal(applied.status, 200);
+    assert.equal(applied.data.applied, 1);
+    assert.equal(applied.data.review.memories.length, 2);
+    assert.equal((await rq('GET', `/api/tasks/${task.id}`)).data.status, 'done');
+
+    const second = await rq('POST', `/api/tasks/${task.id}/memory-review/start`, { agent: 'codex' });
+    assert.equal(second.status, 202);
+    assert.equal(second.data.analysis.status, 'running');
+    const cancelled = await rq('POST', `/api/tasks/${task.id}/memory-review/cancel`);
+    assert.equal(cancelled.status, 200);
+    assert.equal(cancelled.data.analysis.status, 'cancelled');
+    assert.equal(procs[1].proc.killed, true);
+  } finally {
+    await new Promise((resolve) => srv.close(resolve));
+    rmSync(root, { recursive: true, force: true });
   }
 });

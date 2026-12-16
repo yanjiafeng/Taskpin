@@ -3,11 +3,13 @@
 // 默认输出 JSON（Agent 友好），--pretty 人性化输出。错误以 JSON 打到 stderr，退出码非零。
 import {
   openDb, defaultDbPath, ensureDefaultProject,
-  listProjects, createProject, updateProject, deleteProject, listTasks, getTaskWithComments,
+  listProjects, createProject, updateProject, deleteProject, listTasks, getTask, getTaskWithComments,
   createTask, claimTask, updateTask, addComment, trashTasks, restoreTasks, deleteTasks, saveAttachments, attachmentsDir, searchMemories,
+  archiveTasks, unarchiveTasks, assertTaskWritable,
   registerDocument, listDocuments, documentsDir,
   mergeTasks, confirmMerge, cancelMerge, compactComments, DbError, ATTACHMENT_MIME_EXT,
 } from '../server/db.mjs';
+import { buildMemoryBrief } from '../server/memory.mjs';
 import { startServer } from '../server/index.mjs';
 import { readFileSync, rmSync } from 'node:fs';
 import { extname, join } from 'node:path';
@@ -22,7 +24,7 @@ commands:
   project-create --name N [--path P1,P2] [--main-dir D]  创建项目（路径可多个，逗号分隔；主目录默认 ~/项目名）
   project-update ID [--name N] [--path P1,P2] [--main-dir D]  修改项目（--path "" 清空路径，--main-dir "" 恢复默认）
   project-delete ID                      删除项目（仅限没有任何任务，含回收站）
-  list [--project ID] [--status S] [--all] [--pretty]
+  list [--project ID] [--status S] [--all] [--archived] [--pretty]
   show ID [--compact]                      任务详情 + 全部评论（--compact 续跑省 token：剔除 [runner] 评论、折叠早期评论）
   create --title T [--project ID] [--desc D] [--status S] [--priority low|normal|high]
   delete ID [ID...]                        移入回收站（保留原状态，可恢复；进行中任务须先停止）
@@ -30,6 +32,8 @@ commands:
   purge ID [ID...]                         彻底删除回收站任务（不可恢复，项目记忆保留）
   trash                                    列出回收站任务
   empty-trash                              清空回收站（不可恢复）
+  archive ID [ID...]                       归档已完成任务（默认从主看板隐藏，只读）
+  unarchive ID [ID...]                     从归档库恢复到已完成列表
   claim ID [--thread-id X]               原子认领：todo -> in_progress
   update ID --if-version N [--status S] [--title T] [--desc D] [--priority P] [--thread-id X] [--tags a,b,c]
   done ID --if-version N                 用户验收：in_review -> done（仅用户）
@@ -156,6 +160,7 @@ function main() {
         projectId: flags.project != null ? Number(flags.project) : undefined,
         status: flags.status,
         includeCanceled: flags.all === true,
+        archivedOnly: flags.archived === true,
       });
       if (pretty) rows.forEach((t) => console.log(prettyTask(t)));
       else out(rows);
@@ -226,9 +231,19 @@ function main() {
       out(ids.length ? purgeTaskRecords(db, dbPath, ids) : { deleted: 0 });
       return;
     }
+    case 'archive': {
+      out(archiveTasks(db, pos.map(Number)));
+      return;
+    }
+    case 'unarchive': {
+      out(unarchiveTasks(db, pos.map(Number)));
+      return;
+    }
     case 'claim': {
       const id = Number(need(pos[0], 'task id is required'));
-      out(claimTask(db, id, { threadId: flags['thread-id'] ?? null }));
+      const current = getTask(db, id);
+      const memoryBrief = buildMemoryBrief(db, current.project_id, current);
+      out({ ...claimTask(db, id, { threadId: flags['thread-id'] ?? null }), memory_brief: memoryBrief });
       return;
     }
     case 'update': {
@@ -298,6 +313,7 @@ function main() {
     }
     case 'comment': {
       const id = Number(need(pos[0], 'task id is required'));
+      assertTaskWritable(getTask(db, id), '评论');
       // --image/--file 可多次：读文件转 dataURL，存到 <db 目录>/attachments/<taskId>/
       const filePaths = [
         ...(flags.image != null ? [flags.image].flat() : []),

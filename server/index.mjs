@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { openDb, ensureDefaultProject, defaultDbPath, attachmentsDir as attachmentsDirOf, documentsDir as documentsDirOf, getSettings } from './db.mjs';
 import { createApiHandler } from './api.mjs';
 import { createRunner } from './runner.mjs';
+import { createMemoryAnalysisService } from './memory-analysis.mjs';
 import { createTunnel } from './tunnel.mjs';
 import { createQuota } from './quota.mjs';
 import { createTts } from './tts.mjs';
@@ -76,7 +77,16 @@ export function createApp({ dbPath, spawnFn, port, attachmentsDir, documentsDir,
   heartbeat.unref();
 
   const resolvedDbPath = dbPath ?? defaultDbPath();
+  const resolvedAttachmentsDir = attachmentsDir ?? attachmentsDirOf(resolvedDbPath);
+  const resolvedDocumentsDir = documentsDir ?? documentsDirOf(resolvedDbPath);
   const runner = createRunner({ db, broadcast, dbPath: resolvedDbPath, spawnFn, ...(reapGraceMs != null ? { reapGraceMs } : {}), ...(reapPollMs != null ? { reapPollMs } : {}), ...(compactionPollMs != null ? { compactionPollMs } : {}), ...(kimiHome != null ? { kimiHome } : {}) });
+  const memoryAnalysis = createMemoryAnalysisService({
+    db,
+    broadcast,
+    spawnFn,
+    attachmentsDir: resolvedAttachmentsDir,
+    documentsDir: resolvedDocumentsDir,
+  });
   // 回收「残留进行中」：运行跟踪在内存，服务重启即丢失——停在「进行中」但没有活跃 run 的
   // 任务（上次会话进程随重启中断、外部认领后 agent 失联等）自动放回「待规划」，否则会以无
   // 执行样式的普通卡片永久滞留「进行中」列。启动时先收一次，之后每 30s 周期兜底
@@ -87,9 +97,9 @@ export function createApp({ dbPath, spawnFn, port, attachmentsDir, documentsDir,
   staleTimer.unref();
   const tunnel = createTunnel({ db, broadcast, port, spawnFn });
   const handleApi = createApiHandler({
-    db, broadcast, runner, tunnel,
-    attachmentsDir: attachmentsDir ?? attachmentsDirOf(resolvedDbPath),
-    documentsDir: documentsDir ?? documentsDirOf(resolvedDbPath),
+    db, broadcast, runner, tunnel, memoryAnalysis,
+    attachmentsDir: resolvedAttachmentsDir,
+    documentsDir: resolvedDocumentsDir,
     quota: quota ?? createQuota({ getGenispaceKey: () => getSettings(db).genispace_key }),
     // TTS 合成缓存放数据库目录旁（:memory: 测试库落到系统临时目录）
     tts: createTts({ cacheDir: resolvedDbPath === ':memory:' ? undefined : join(dirname(resolvedDbPath), 'tts-cache') }),
@@ -161,9 +171,13 @@ export function createApp({ dbPath, spawnFn, port, attachmentsDir, documentsDir,
   });
 
   // 服务关闭时停掉回收/心跳定时器（测试里每个 app 都会 close，避免遗留定时器空转）
-  server.on('close', () => { clearInterval(staleTimer); clearInterval(heartbeat); });
+  server.on('close', () => {
+    clearInterval(staleTimer);
+    clearInterval(heartbeat);
+    memoryAnalysis.close();
+  });
 
-  return { server, db, broadcast, runner, tunnel, dbPath: resolvedDbPath };
+  return { server, db, broadcast, runner, tunnel, memoryAnalysis, dbPath: resolvedDbPath };
 }
 
 export function startServer({
@@ -171,7 +185,7 @@ export function startServer({
   host = process.env.HOST || '127.0.0.1',
   dbPath,
 } = {}) {
-  const { server, db, dbPath: usedDbPath, tunnel } = createApp({ dbPath, port });
+  const { server, db, dbPath: usedDbPath, tunnel, memoryAnalysis } = createApp({ dbPath, port });
   server.listen(port, host, () => {
     console.log(`taskboard: http://${host}:${port}`);
     console.log(`database:  ${usedDbPath}`);
@@ -180,7 +194,11 @@ export function startServer({
     }
   });
   // 服务退出时带走隧道进程，不留孤儿隧道（域名失效但进程空转）
-  const shutdown = () => { tunnel.stop(); process.exit(0); };
+  const shutdown = () => {
+    tunnel.stop();
+    memoryAnalysis.close();
+    process.exit(0);
+  };
   process.on('SIGTERM', shutdown);
   process.on('SIGINT', shutdown);
   return server;

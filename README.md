@@ -37,7 +37,8 @@
 - **快捷执行**：任务执行过后，详情里的执行入口变成拆分按钮——主区「▶ 执行 · agent」用上次的模型/思考/权限一键再跑，不再弹选择面板；▾ 下拉里有「💬 问答 · agent」和「⚙ 更换工具/参数…」（打开面板改工具或参数）
 - **评论折叠**：任务详情默认只显示「最新一轮」对话，更早评论收进「▸ 查看更早评论」折叠条，点击展开按原顺序查看
 - **语音播报**：任务详情「最新一轮」旁 🔊 一键朗读 Agent 回答——免费、不烧 token；优先用浏览器内置 Web Speech API（手机端本机发声），浏览器不支持时自动走服务端 Windows SAPI 离线合成兜底；自动剥离 markdown、按句分段朗读，再点一次中断
-- **项目记忆与规则**：任务验收进 `done` 时摘要追加到主目录 `.taskpin/TASKBOARD_MEMORY.md` 并落库 `memories` 索引表；执行 prompt 自动注入「最近 N 条全文 + BM25 检索命中（含时间衰减）」，更多历史用 `taskctl memory search` 检索；超出最近 50 条的旧记忆折叠归档到 `.taskpin/TASKBOARD_MEMORY.archive.md`。跨任务规则可沉淀到 `.taskpin/TASKBOARD_RULES.md`，执行和问答都会先读
+- **项目记忆与规则**：任务验收进 `done` 后不再自动写记忆；详情里的「🧠 整理记忆」由用户选择 Agent/模型并手动开始分析。分析只读完整描述、全部评论、附件和交付文档，同时对照本项目已有记忆生成 `new / duplicate / update / conflict` 候选；用户逐条勾选后才写入，补充/冲突覆盖还有二次确认和 revision 并发保护。项目之间的记忆强制隔离；已有记忆可在审核弹窗中全文查看。执行 prompt 自动注入「最近 N 条全文 + BM25 检索命中（含时间衰减）」，并要求 Agent 每次执行（含续跑、跨 Agent、问答和融合）先核对、再写 `[memory-check]` 评论说明采用/无关/冲突项。普通 Agent 用 `taskctl memory search`，DSH 用 `taskboard_memory_search` 插件工具；`claim` 同时返回可直接阅读的 `memory_brief`。超出最近 50 条的旧记忆折叠归档到 `.taskpin/TASKBOARD_MEMORY.archive.md`。跨任务规则可沉淀到 `.taskpin/TASKBOARD_RULES.md`，执行和问答都会先读
+- **归档库**：已完成任务可按需归档，归档后从主看板和全局文档库隐藏，只出现在顶栏「📦 归档库」；归档任务保持只读且完整保留评论、附件与交付文档快照。待验收详情支持「✓ 仅验收」和「📦 验收并归档」，已完成详情支持「📦 仅归档」；归档库可搜索、按项目筛选、批量恢复，或移入回收站。归档与回收站生命周期独立，回收站恢复后任务仍保持归档
 - **任务交付文档与 HTML 页面**：Agent 生成的 Markdown / HTML 可登记为任务产物，交付评论与任务详情立即出现可点击的卡片；HTML 卡片一键新标签打开，也可在看板内沙箱预览、查看源码、下载、复制带版本链接。Markdown 支持渲染阅读；同一文件重复登记保留历史版本。顶栏 📄 文档库支持跨任务搜索、项目筛选与最新版/全部版本切换，手机端全屏阅读
 - **任务标签**：任务可挂多个标签（明细抽屉维护，≤8 个/单个 ≤20 字符），卡片标题下方以胶带风胶囊展示
 - **待验收未查看标记**：「待验收」列新交付、还没打开看过的卡片带金色标记（绿底泛金渐变 + 金图钉 + 「● 待查看」胶囊），打开详情即恢复纯绿；任务再有更新（如打回重做后重新交付）会重新亮起。已查看状态存服务端，手机/PC 各端一致、实时同步
@@ -59,6 +60,7 @@ npm run dev          # 开发模式：node --watch，改动服务端代码自动
 - 看板列：`待规划 / 待办 / 进行中 / 阻塞 / 待验收 / 已完成`，`已取消` 默认隐藏（设置页可开启显示）。
 - 桌面端可直接拖拽卡片改状态；手机端点卡片进详情，用状态按钮操作。
 - **回收站与批量清理**：待规划/待办/阻塞/待验收/已完成/已取消都可在详情直接「移入回收站」，无需先取消；活跃执行（含问答）须先停止。顶栏 ☑ 多选后可批量移入；顶栏 🗑 回收站支持按关键词/项目/原状态筛选，单个或批量恢复、彻底删除，以及「清空回收站」。移入保留原状态、评论、附件和交付快照，恢复后回到原状态；彻底删除不可恢复并清理这些关联数据，但项目记忆和源文件保留。回收站无定时自动清空。
+- **归档与回收站分离**：只有「已完成」任务可以归档；归档后默认从主看板与全局文档库隐藏，在顶栏 📦 归档库查看。归档任务只读，评论、附件与交付快照仍可查看；恢复后回到「已完成」。归档任务也可移入回收站，之后从回收站恢复时仍保持归档。
 - 状态机：`待规划 → 待办 → 进行中 → 待验收 → 已完成`；「进行中」可进「阻塞」（答复后回「待办」继续），各活动状态可进「已取消」（终态）。进「已完成」必须由用户验收，Agent 无法自判完成；「待验收」可回退「进行中」（打回重做）或「待办」「待规划」（重新规划）；「已完成」允许回退到「待办」「待规划」或取消。
 - 数据默认在 `~/.codex-task-dashiboard/taskboard.sqlite`（`TASKBOARD_DB` 可覆盖）。
 - **评论可附图片/文件**：在评论框直接粘贴截图，或点 📎 选择图片/文件（合计 ≤6 个；图片 png/jpg/gif/webp ≤8MB，文件 pdf/doc/docx/xls/xlsx/ppt/pptx/md/txt/csv/zip ≤15MB）。附件存数据库同目录的 `attachments/`；图片在评论里显示缩略图（点击看原图），文件显示为文件卡（文件名/大小/类型，点击下载、下载文件名 = 原始文件名）；提交带附件的评论有实时上传进度条。Agent 执行时会从 `taskctl show` 拿到附件的本地绝对路径，可直接读图/读文本类文件。
@@ -94,11 +96,11 @@ TASKBOARD_TOKEN=你的随机长字符串 npm start
 - Codex：`codex exec -s <权限> -C <项目主目录> --add-dir <看板数据库目录> --json`（沙箱内可写工作区和看板库；权限可选工作区可写/完全开放/自动评审（`--approve-for-me`，approval 走自动 review，内部工作区可写沙箱）/YOLO（`--dangerously-bypass-approvals-and-sandbox`，跳过审批且无沙箱，与 `-s`/`--add-dir` 互斥）——**没有只读档**：只读沙箱下 agent 无法写回看板，发起执行直接 400；思考强度 `-c model_reasoning_effort=low|medium|high|xhigh`；`--json` 输出 JSONL 事件流——`thread.started` 会话 id、`item.completed` 过程事件（发言/命令/文件变更）、`turn.completed` 用量，看板据此解析会话续跑 id、实时输出渲染和「上下文」用量）
 - Kimi：`kimi -p <prompt>`（kimi 的 `-p` 不能与 `--auto`/`-y` 组合——0.36.0 实测报错；自动审批由 `~/.kimi-code/config.toml` 的 `default_permission_mode` 控制，看板侧不提供思考/权限选项）
 - Reasonix：`reasonix run --dir <项目主目录> --permission-mode <模式> --add-dir <看板数据库目录> --output-format stream-json`（stream-json 事件流让执行过程在输出弹框中可见：agent 发言 + 工具调用/结果逐条渲染，末尾同样带 `{"type":"result"}` 结果行用于成功判定与用量解析；权限选项映射：只读→plan、工作区可写→auto、完全开放→bypassPermissions，YOLO→bypassPermissions，也可直接传 reasonix 的模式名；模型是 provider 名如 `deepseek-flash`/`deepseek-pro`）
-- DSH（DeepSeek Harness）：`dsh --profile headless <prompt>`（一次性执行：新建会话、跑完把最终答复打 stdout，completed 退出码 0 否则 1。权限经 `DSH_PERMISSION_MODE` 环境变量下发，取值与 codex 沙箱同名，YOLO→danger-full-access，默认工作区可写；模型/思考在看板侧不生效——在 dsh 自己的设置里配；headless 不输出会话 id，**不支持续跑**，再执行自动新会话、靠评论继承记忆。执行过程输出由 `dsh-taskpin` 插件补齐：插件订阅 dsh 的 session 事件流，把 agent 发言、工具调用（▸）、工具结果（✓）实时写到 stderr，实时输出弹框即可看到过程（dsh headless 自身的 stdout 只在结束时有内容）。**回写看板优先用 `dsh-taskpin` 插件提供的 taskboard_show / taskboard_comment / taskboard_update / taskboard_transition / taskboard_document 原生工具**（show 默认 compact 折叠早期评论省 token，传 `compact=false` 读全文；update 改标题/描述/标签，带 version 乐观锁）——沙箱内 taskctl 直写看板数据库会被权限拦截；插件在仓库 `dsh-taskpin/` 目录，用 `dsh plugin --profile headless add <路径>` 安装，看板地址默认 `http://127.0.0.1:47824`，可用 `TASKBOARD_API` 环境变量覆盖；插件还会累计事件流里的 token 用量，进程退出时打 `dsh-usage: {...}` 行供看板解析「上下文」用量）
+- DSH（DeepSeek Harness）：`dsh --profile headless <prompt>`（一次性执行：新建会话、跑完把最终答复打 stdout，completed 退出码 0 否则 1。权限经 `DSH_PERMISSION_MODE` 环境变量下发，取值与 codex 沙箱同名，YOLO→danger-full-access，默认工作区可写；模型/思考在看板侧不生效——在 dsh 自己的设置里配；headless 不输出会话 id，**不支持续跑**，再执行自动新会话、靠评论继承记忆。执行过程输出由 `dsh-taskpin` 插件补齐：插件订阅 dsh 的 session 事件流，把 agent 发言、工具调用（▸）、工具结果（✓）实时写到 stderr，实时输出弹框即可看到过程（dsh headless 自身的 stdout 只在结束时有内容）。**回写看板优先用 `dsh-taskpin` 插件提供的 taskboard_show / taskboard_memory_search / taskboard_comment / taskboard_update / taskboard_transition / taskboard_document 六个原生工具**（show 默认 compact 折叠早期评论省 token，传 `compact=false` 读全文；memory_search 强制按项目隔离；update 改标题/描述/标签，带 version 乐观锁）——沙箱内 taskctl 直写看板数据库会被权限拦截；插件在仓库 `dsh-taskpin/` 目录，用 `dsh plugin --profile headless add <路径>` 安装，看板地址默认 `http://127.0.0.1:47824`，可用 `TASKBOARD_API` 环境变量覆盖；插件还会累计事件流里的 token 用量，进程退出时打 `dsh-usage: {...}` 行供看板解析「上下文」用量）
 - 工作目录 = 项目主目录；项目未配置主目录时自动创建 `~/<项目名>` 并使用
 - **执行即进「进行中」**：点击执行后任务自动流转到 `进行中`（待规划先经待办，阻塞/待验收直接流转；认领由看板自动完成，Agent 无需再 claim），卡片位置实时反映后台执行状态
-- 执行 prompt 内置了 manage-taskboard 协议（实现 → 自验证 → 交付待验收），且会注入项目记忆（最近 N 条全文 + 按任务检索的命中条，完整历史用 `taskctl memory search` 自查）并先读主目录 `.taskpin/TASKBOARD_RULES.md`（项目规则）
-- **会话续跑**：执行结束自动把 CLI 会话 id 记入任务 `thread_id`；再次执行时若上次是同 agent 则恢复原会话（`codex exec resume <id>` / `kimi -S <id>` / `reasonix run --resume <会话文件>`），Agent 记得上轮改过的细节。跨 agent 执行无法续跑，自动开新会话、靠评论继承任务记忆
+- 执行 prompt 内置了 manage-taskboard 协议（实现 → 自验证 → 交付待验收），且会注入项目记忆（最近 N 条全文 + 按任务检索的命中条）。每次执行都要求 Agent 补充检索并写 `[memory-check]` 评论，说明采用、无关和冲突的记忆；普通 Agent 用 `taskctl memory search`，DSH 用 `taskboard_memory_search`，新会话、续跑、跨 Agent、问答和融合均不例外。执行前还会先读主目录 `.taskpin/TASKBOARD_RULES.md`（项目规则）
+- **会话续跑**：执行结束自动把 CLI 会话 id 记入任务 `thread_id`；再次执行时若上次是同 agent 则恢复原会话（`codex exec resume <id>` / `kimi -S <id>` / `reasonix run --resume <会话文件>`），Agent 记得上轮改过的细节。续跑仍会重新注入项目记忆并强制提交 `[memory-check]`，避免旧会话上下文漂移；跨 agent 执行无法续跑，自动开新会话并同样重新核对记忆
 - **执行中提问**：Agent 需要用户决策时会发 `[提问]` 评论并把任务置为「阻塞」（抽屉里该评论带"等你答复"徽章）；底部评论框自动进入「答复模式」（琥珀高亮，按钮变「答复并继续」），提交 = 发评论 + 自动同 agent 续跑（阻塞续跑执行，待规划/待办续跑问答），也可以手动评论后重新执行
 - **问答模式**：执行面板切到「问答」（仅待规划/待办/阻塞可发起，API `mode: 'qa'`），Agent 只讨论不实现、不自动流转状态；讨论结论由它结构化写回任务描述（需求/目标/规则约束/验收标准），跨任务规则可追加到主目录 `.taskpin/TASKBOARD_RULES.md`
 - **验收标准前置**：开发类任务描述中没有「验收标准」时，Agent 不动手实现——给 2-4 条标准草案发 `[提问]` 并置「阻塞」，问答补齐后放回待办再执行；交付时对照标准逐条验证。点执行时若描述缺标准，面板会提示建议先问答（不拦截）
@@ -126,13 +128,16 @@ taskctl project-update 1 --path ~/code/demo # 重置路径列表（--path "" 清
 taskctl project-delete 1                    # 删除项目（仅限没有任何任务，含回收站）
 taskctl create --title "修 bug" --desc "..." --priority high
 taskctl list --status todo
+taskctl list --archived                      # 归档库列表
 taskctl delete 3 4                          # 批量移入回收站（保留原状态，可恢复）
 taskctl trash                               # 回收站列表
 taskctl restore 3 4                         # 批量恢复到原状态
 taskctl purge 3 4                           # 彻底删除回收站任务（不可恢复）
 taskctl empty-trash                         # 清空回收站（不可恢复）
+taskctl archive 3 4                         # 批量归档已完成任务（归档后只读）
+taskctl unarchive 3 4                       # 批量恢复到主看板「已完成」
 taskctl show 3                              # 详情 + 全部评论（--compact：剔除 [runner] 评论、折叠早期评论，续跑省 token）
-taskctl claim 3                             # 原子认领 todo -> in_progress
+taskctl claim 3                             # 原子认领 todo -> in_progress；返回 memory_brief
 taskctl comment 3 --body "完成，测试通过" --author agent
 taskctl comment 3 --body "看截图" --image a.png --image b.jpg   # --image/--file 可多次（图片/文件均可）
 taskctl doc add 3 --path docs/report.md --title "调研报告"  # 登记 Markdown / HTML 交付产物（限项目主目录内）
@@ -150,7 +155,7 @@ taskctl serve                               # 等同于 npm start
 
 错误以 JSON 打到 stderr 且退出码非零：`CLAIM_CONFLICT`（认领冲突）、`VERSION_CONFLICT`（版本过期）、`INVALID_TRANSITION`（非法状态跳转）。
 
-项目可配置多个本地仓库路径（看板 ⚙ 设置页 → 项目 → 编辑，或 `project-update`，逗号分隔），这些路径合起来是 Agent 的默认查找范围（提示性质，不作沙箱限制）。每个项目还有一个**主目录**（可配置，默认自动创建 `~/<项目名>`），是 Agent 执行时的工作目录。任务验收进 `done` 时，看板会把任务摘要（标题、需求、Agent 结果、验收意见）按固定结构追加到主目录 `.taskpin/` 下的 `TASKBOARD_MEMORY.md`（旧布局主目录根的 `TASKBOARD_MEMORY.md`/`TASKBOARD_RULES.md` 会在下次验收时自动迁入 `.taskpin/`），同一项目的记忆都汇总在这一个文件里；同时落库 `memories` 索引表供检索（`taskctl memory search`），超出最近 50 条的旧记忆折叠归档到 `.taskpin/TASKBOARD_MEMORY.archive.md`。看板顶栏的项目筛选是多选面板（checkbox 多选，「全部项目」为默认空选择），任务卡片以徽章标注所属项目；新建任务时可在弹窗中选择项目。
+项目可配置多个本地仓库路径（看板 ⚙ 设置页 → 项目 → 编辑，或 `project-update`，逗号分隔），这些路径合起来是 Agent 的默认查找范围（提示性质，不作沙箱限制）。每个项目还有一个**主目录**（可配置，默认自动创建 `~/<项目名>`），是 Agent 执行时的工作目录。任务验收进 `done` 后，可在详情里点「🧠 整理记忆」：选择 Agent/模型并点「开始分析」才会启动；Agent 读取完整任务上下文并通过 `memories` 表比对本项目已有记忆，生成候选供逐条审核。只有用户选中并确认的候选才写入数据库与 `.taskpin/TASKBOARD_MEMORY.md`；`update/conflict` 覆盖前二次确认，目标 revision 变化会拒绝写入。数据库是事实源，Markdown 是审计镜像；超出最近 50 条的旧记忆折叠归档到 `.taskpin/TASKBOARD_MEMORY.archive.md`。runner 每次启动执行都会注入最近记忆和相关命中，并在 prompt 末尾追加强制核对协议：Agent 必须按项目补充检索并先写 `[memory-check]` 评论，才能开始实现或给出结论。看板顶栏的项目筛选是多选面板（checkbox 多选，「全部项目」为默认空选择），任务卡片以徽章标注所属项目；新建任务时可在弹窗中选择项目。
 
 ## 接入 Agent（Codex / Kimi / Reasonix / DSH）
 
@@ -240,19 +245,29 @@ node server/index.mjs
 | --- | --- | --- |
 | GET | `/api/projects` / POST 同路径 | 项目列表 / 新建项目 |
 | PATCH/DELETE | `/api/projects/:id` | 编辑项目（名称、路径列表、主目录）/ 删除项目（仅限没有任何任务，含回收站） |
-| GET | `/api/tasks?project_id=&status=&include_canceled=1` | 正常任务列表（不含回收站；`project_id` 支持逗号分隔多选，如 `1,2,3`） |
+| GET | `/api/tasks?project_id=&status=&include_canceled=1` | 正常任务列表（不含回收站与归档；`project_id` 支持逗号分隔多选，如 `1,2,3`） |
 | POST | `/api/tasks` | 新建任务（只能落 `backlog`/`todo`） |
 | GET/PATCH/DELETE | `/api/tasks/:id` | 详情（含评论；`?compact=1` 折叠评论省 token，同 `taskctl show --compact`）/ 更新（乐观锁 `version`；回收站只读）/ 移入回收站（活跃执行返回 409） |
 | GET | `/api/tasks/trash` | 回收站列表（保留原状态与 `deleted_at`） |
+| GET | `/api/tasks/archive` | 归档库列表（仅已归档任务，保留 `archived_at`） |
 | POST | `/api/tasks/batch-delete {ids}` | 批量移入回收站（事务，任一失败整体回滚） |
 | POST | `/api/tasks/:id/restore`、`/api/tasks/batch-restore {ids}` | 单个 / 批量恢复到原状态 |
+| POST | `/api/tasks/:id/archive`、`/api/tasks/batch-archive {ids}` | 单个 / 批量归档已完成任务（仅 `done`；事务，任一失败整体回滚） |
+| POST | `/api/tasks/:id/unarchive`、`/api/tasks/batch-unarchive {ids}` | 单个 / 批量从归档库恢复（回到主看板「已完成」） |
 | DELETE | `/api/tasks/:id/permanent` | 彻底删除回收站任务（不可恢复；清理评论、附件和交付快照，项目记忆保留） |
 | POST | `/api/tasks/batch-purge {ids}` | 批量彻底删除回收站任务（事务） |
 | POST | `/api/tasks/trash-empty` | 清空回收站（不可恢复；空回收站返回 `{deleted:0}`） |
 | POST | `/api/tasks/merge {ids, agent?}` | 合并融合第一步：校验（2~5 个、非已取消/进行中；允许跨项目，草案落第一个源任务的项目）建 backlog 融合草案（`merged_from` 记录源任务 id+version），自动以 merge 模式发起融合执行并把草案认领进「进行中」（启动失败不阻断，响应带 `run_error`） |
 | POST | `/api/tasks/:id/merge-confirm` | 显式确认生效：源任务 version 未变（变了 409 过期）→ 同事务全部置已取消 + 互链评论，草案 `merged_from` 清空；对草案发起 execute 执行时也会隐式确认 |
 | POST | `/api/tasks/:id/merge-cancel` | 显式放弃：草案置已取消，源任务不受影响；任意入口把草案置 `canceled` 都会触发同样的放弃语义 |
-| POST | `/api/tasks/:id/claim` | 原子认领 |
+| POST | `/api/tasks/:id/claim` | 原子认领；响应附 `memory_brief`（最近记忆、相关命中与强制核对协议） |
+| GET | `/api/memories/search?project_id=&q=&limit=` | 项目隔离的只读记忆检索（BM25 + 时间衰减；`limit` 1~20，默认 5），供 DSH 插件等沙箱执行器使用 |
+| GET | `/api/projects/:id/memories` | 项目记忆列表（生效 + 已归档；强制项目隔离） |
+| GET | `/api/tasks/:id/memory-review` | 最近一次记忆整理状态、候选、已有记忆和上下文是否仍一致 |
+| POST | `/api/tasks/:id/memory-review/start {agent,model?}` | 手动启动已完成任务的只读记忆分析（必须显式点击；运行期间锁定任务写操作） |
+| POST | `/api/tasks/:id/memory-review/apply {analysis_id,selected_ids,confirmed_ids}` | 纳入用户选中的候选；`update/conflict` 必须在 `confirmed_ids` 明确确认，revision 变化返回 409 |
+| POST | `/api/tasks/:id/memory-review/skip-all {analysis_id?}` | 本次候选全部标为不纳入 |
+| POST | `/api/tasks/:id/memory-review/cancel` | 取消正在运行的记忆分析并解锁任务 |
 | POST | `/api/tasks/:id/comments` | 评论（`author: user\|agent`，`images` 可附附件 dataURL 数组 `{name?, data}`：图片 png/jpg/gif/webp ≤8MB，文件 pdf/doc/docx/xls/xlsx/ppt/pptx/md/txt/csv/zip ≤15MB，合计 ≤6 个） |
 | GET | `/api/attachments/:taskId/:file` | 评论附件（图片 inline；文件强制下载并回显原始文件名） |
 | GET/POST | `/api/documents` · `/api/tasks/:id/documents` | 交付产物库 / 登记 Markdown / HTML 快照（`{path,title?}`，同源文件重复登记生成新版本） |
@@ -274,7 +289,7 @@ node server/index.mjs
 npm test             # node --test test/
 ```
 
-结构：`server/db.mjs`（schema + 状态机 + 乐观锁，server 与 CLI 共用）、`server/api.mjs` + `server/index.mjs`（REST + 静态 + SSE + Token 认证 + 数据库文件监听广播）、`server/runner.mjs`（Agent 执行器）、`server/quota.mjs`（各家额度查询）、`server/tunnel.mjs`（cloudflared 隧道管理）、`cli/taskctl.mjs`、`public/`（无构建前端）、`skills/manage-taskboard/`（Agent 协议）、`dsh-taskpin/`（DSH 看板对接插件）。更多约定见 [AGENTS.md](AGENTS.md)。
+结构：`server/db.mjs`（schema + 状态机 + 乐观锁，server 与 CLI 共用）、`server/memory.mjs`（项目记忆注入与强制核对协议）、`server/api.mjs` + `server/index.mjs`（REST + 静态 + SSE + Token 认证 + 数据库文件监听广播）、`server/runner.mjs`（Agent 执行器）、`server/quota.mjs`（各家额度查询）、`server/tunnel.mjs`（cloudflared 隧道管理）、`cli/taskctl.mjs`、`public/`（无构建前端）、`skills/manage-taskboard/`（Agent 协议）、`dsh-taskpin/`（DSH 看板对接插件）。更多约定见 [AGENTS.md](AGENTS.md)。
 
 ## 灵感来源
 

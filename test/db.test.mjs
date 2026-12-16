@@ -8,8 +8,9 @@ import { DatabaseSync } from 'node:sqlite';
 import {
   openDb, ensureDefaultProject, listProjects, createProject, updateProject, resolveMainDir,
   listTasks, getTask, getTaskWithComments, createTask, claimTask, updateTask, addComment, trashTasks, restoreTasks, deleteTasks, setTaskLastRun, setTaskUsage, setTaskExecOpts,
-  normalizeTags, recentMemories, searchMemories, archiveProjectMemories,
+  normalizeTags, recentMemories, searchMemories, archiveProjectMemories, rebuildProjectMemoryFiles,
   mergeTasks, confirmMerge, cancelMerge, compactComments, DbError, saveAttachments,
+  archiveTasks, unarchiveTasks, assertTaskWritable,
   registerDocument, listDocuments, getDocumentContent,
 } from '../server/db.mjs';
 import { parseUsage } from '../server/runner.mjs';
@@ -155,6 +156,8 @@ test('回收站：各非执行中状态可移入、恢复原状态、彻底删�
     assert.equal(listTasks(db).length, 7);
     assert.equal(listTasks(db, { deletedOnly: true }).length, 0);
 
+    db.prepare('INSERT INTO memories (project_id, task_id, summary, created_at, archived) VALUES (?, ?, ?, ?, 0)')
+      .run(p.id, done.id, '## 已审核项目记忆\n永久删除任务后仍保留', new Date().toISOString());
     trashTasks(db, [done.id]);
     assert.equal(recentMemories(db, p.id).length, 1);
     assert.deepEqual(deleteTasks(db, [done.id]), { deleted: 1 });
@@ -165,7 +168,151 @@ test('回收站：各非执行中状态可移入、恢复原状态、彻底删�
   }
 });
 
-test('进入 done 必须由用户验收，验收后写结构化项目记忆', () => {
+test('旧库自动迁移 tasks.archived_at，已有任务默认不归档', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'tb-archive-mig-'));
+  const dbPath = join(dir, 'old.sqlite');
+  try {
+    const old = new DatabaseSync(dbPath);
+    old.exec(`
+      CREATE TABLE projects (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        paths TEXT NOT NULL DEFAULT '[]',
+        main_dir TEXT,
+        created_at TEXT NOT NULL
+      );
+      CREATE TABLE tasks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        project_id INTEGER NOT NULL,
+        title TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        status TEXT NOT NULL DEFAULT 'todo',
+        priority TEXT NOT NULL DEFAULT 'normal',
+        version INTEGER NOT NULL DEFAULT 1,
+        thread_id TEXT,
+        deleted_at TEXT,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+      );
+      INSERT INTO projects (name, created_at) VALUES ('旧项目', '2026-01-01T00:00:00.000Z');
+      INSERT INTO tasks (project_id, title, status, created_at, updated_at)
+        VALUES (1, '旧任务', 'done', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z');
+    `);
+    old.close();
+
+    const db = openDb(dbPath);
+    const cols = db.prepare('PRAGMA table_info(tasks)').all().map((c) => c.name);
+    assert.ok(cols.includes('archived_at'));
+    assert.equal(getTask(db, 1).archived_at, null);
+    db.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('归档：仅已完成可归档、批量原子回滚、默认隐藏且业务写入口只读', () => {
+  const db = freshDb();
+  const dir = mkdtempSync(join(tmpdir(), 'tb-archive-'));
+  try {
+    const p = ensureDefaultProject(db);
+    updateProject(db, p.id, { mainDir: dir });
+    const complete = (title) => {
+      const t = createTask(db, { projectId: p.id, title });
+      let cur = claimTask(db, t.id);
+      cur = updateTask(db, cur.id, { version: cur.version, status: 'in_review' });
+      return updateTask(db, cur.id, { version: cur.version, status: 'done' }, { by: 'user' });
+    };
+    const done = complete('已验收任务');
+    const todo = createTask(db, { projectId: p.id, title: '未完成任务' });
+
+    assert.throws(() => archiveTasks(db, [done.id, todo.id]), (e) => e.code === 'INVALID_TRANSITION');
+    assert.equal(getTask(db, done.id).archived_at, null); // 第一条已更新也必须整体回滚
+    assert.equal(getTask(db, todo.id).archived_at, null);
+
+    assert.deepEqual(archiveTasks(db, [done.id]), { archived: 1 });
+    let archived = getTask(db, done.id);
+    assert.ok(archived.archived_at);
+    assert.equal(archived.status, 'done');
+    assert.equal(listTasks(db, { projectId: p.id }).some((t) => t.id === done.id), false);
+    assert.deepEqual(listTasks(db, { archivedOnly: true }).map((t) => t.id), [done.id]);
+
+    assert.throws(() => assertTaskWritable(archived), (e) => e.code === 'TASK_ARCHIVED');
+    assert.throws(() => updateTask(db, done.id, { version: archived.version, title: '禁止修改' }), (e) => e.code === 'TASK_ARCHIVED');
+    assert.throws(() => claimTask(db, done.id), (e) => e.code === 'TASK_ARCHIVED');
+    assert.throws(() => addComment(db, done.id, { body: '禁止评论' }), (e) => e.code === 'TASK_ARCHIVED');
+    assert.throws(() => mergeTasks(db, [done.id, todo.id]), (e) => e.code === 'TASK_ARCHIVED');
+
+    assert.deepEqual(unarchiveTasks(db, [done.id]), { unarchived: 1 });
+    assert.equal(getTask(db, done.id).status, 'done');
+    assert.equal(getTask(db, done.id).archived_at, null);
+    assert.ok(listTasks(db, { projectId: p.id }).some((t) => t.id === done.id));
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('归档与回收站独立：移入回收站、恢复后仍归档，再恢复归档仍为已完成', () => {
+  const db = freshDb();
+  const dir = mkdtempSync(join(tmpdir(), 'tb-archive-trash-'));
+  try {
+    const p = ensureDefaultProject(db);
+    updateProject(db, p.id, { mainDir: dir });
+    const t = createTask(db, { projectId: p.id, title: '归档后回收' });
+    let cur = claimTask(db, t.id);
+    cur = updateTask(db, cur.id, { version: cur.version, status: 'in_review' });
+    cur = updateTask(db, cur.id, { version: cur.version, status: 'done' }, { by: 'user' });
+    archiveTasks(db, [cur.id]);
+
+    assert.deepEqual(trashTasks(db, [cur.id]), { trashed: 1 });
+    assert.ok(getTask(db, cur.id).archived_at);
+    assert.ok(getTask(db, cur.id).deleted_at);
+    assert.equal(listTasks(db, { archivedOnly: true }).length, 0);
+    assert.deepEqual(listTasks(db, { deletedOnly: true }).map((x) => x.id), [cur.id]);
+    assert.throws(() => unarchiveTasks(db, [cur.id]), (e) => e.code === 'TASK_DELETED');
+
+    assert.deepEqual(restoreTasks(db, [cur.id]), { restored: 1 });
+    assert.ok(getTask(db, cur.id).archived_at);
+    assert.equal(getTask(db, cur.id).deleted_at, null);
+    assert.equal(listTasks(db, { projectId: p.id }).length, 0);
+    assert.deepEqual(listTasks(db, { archivedOnly: true }).map((x) => x.id), [cur.id]);
+
+    unarchiveTasks(db, [cur.id]);
+    assert.equal(getTask(db, cur.id).status, 'done');
+    assert.equal(listTasks(db, { projectId: p.id }).length, 1);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('归档任务文档：全局交付库隐藏，任务详情与指定 taskId 查询仍保留历史', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tb-archive-doc-'));
+  try {
+    const db = freshDb();
+    const p = ensureDefaultProject(db);
+    updateProject(db, p.id, { mainDir: root });
+    writeFileSync(join(root, 'archive-report.md'), '# 历史交付\n');
+    const t = createTask(db, { projectId: p.id, title: '有文档的任务' });
+    let cur = claimTask(db, t.id);
+    cur = updateTask(db, cur.id, { version: cur.version, status: 'in_review' });
+    cur = updateTask(db, cur.id, { version: cur.version, status: 'done' }, { by: 'user' });
+    const doc = registerDocument(db, cur.id, { sourcePath: 'archive-report.md', title: '归档报告' }, join(root, 'snapshots'));
+    assert.equal(listDocuments(db, { projectIds: [p.id] }).length, 1);
+
+    archiveTasks(db, [cur.id]);
+    assert.equal(listDocuments(db, { projectIds: [p.id] }).length, 0);
+    assert.equal(listDocuments(db, { taskId: cur.id }).length, 1);
+    assert.equal(getTaskWithComments(db, cur.id).documents[0].id, doc.id);
+    writeFileSync(join(root, 'archive-report.md'), '# 第二版\n');
+    assert.throws(
+      () => registerDocument(db, cur.id, { sourcePath: 'archive-report.md' }, join(root, 'snapshots')),
+      (e) => e.code === 'TASK_ARCHIVED',
+    );
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('进入 done 必须由用户验收，但验收本身不自动写项目记忆', () => {
   const db = freshDb();
   const dir = mkdtempSync(join(tmpdir(), 'tb-mem-'));
   try {
@@ -179,20 +326,14 @@ test('进入 done 必须由用户验收，验收后写结构化项目记忆', ()
       (e) => e.code === 'DONE_REQUIRES_USER');
     const done = updateTask(db, review.id, { version: review.version, status: 'done' }, { by: 'user' });
     assert.equal(done.status, 'done');
-
-    // 主目录 .taskpin/ 下生成结构化记忆
-    const mem = readFileSync(join(dir, '.taskpin', 'TASKBOARD_MEMORY.md'), 'utf8');
-    assert.match(mem, /# 项目记忆 · default/);
-    assert.match(mem, new RegExp(`## #${t.id} task`));
-    assert.match(mem, /- 验收时间：/);
-    assert.match(mem, /- 需求：需求A/);
-    assert.match(mem, /- 结果：结果摘要B/);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM memories WHERE project_id = ?').get(p.id).n, 0);
+    assert.ok(!existsSync(join(dir, '.taskpin', 'TASKBOARD_MEMORY.md')));
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('.taskpin 迁移：主目录根的旧记忆/规则文件在验收时移入 .taskpin/，新摘要追加其后', () => {
+test('.taskpin 重建：迁移旧规则文件，并按数据库记忆重建主记忆文件', () => {
   const db = freshDb();
   const dir = mkdtempSync(join(tmpdir(), 'tb-mig-'));
   try {
@@ -202,23 +343,23 @@ test('.taskpin 迁移：主目录根的旧记忆/规则文件在验收时移入 
     const p = ensureDefaultProject(db);
     updateProject(db, p.id, { mainDir: dir });
     const t = createTask(db, { projectId: p.id, title: '新任务' });
-    let cur = claimTask(db, t.id);
-    cur = updateTask(db, cur.id, { version: cur.version, status: 'in_review' });
-    updateTask(db, cur.id, { version: cur.version, status: 'done' }, { by: 'user' });
+    db.prepare('INSERT INTO memories (project_id, task_id, summary, created_at, archived) VALUES (?, ?, ?, ?, 0)')
+      .run(p.id, t.id, '## 审核后的新记忆\n只保留用户确认过的内容', new Date().toISOString());
+    rebuildProjectMemoryFiles(db, p.id);
 
     // 两个旧文件都移入 .taskpin/，根目录不再保留
     assert.ok(!existsSync(join(dir, 'TASKBOARD_MEMORY.md')));
     assert.ok(!existsSync(join(dir, 'TASKBOARD_RULES.md')));
     const mem = readFileSync(join(dir, '.taskpin', 'TASKBOARD_MEMORY.md'), 'utf8');
-    assert.match(mem, /## #1 旧任务/); // 旧记忆保留
-    assert.ok(mem.indexOf('## #1 旧任务') < mem.indexOf(`## #${t.id} 新任务`)); // 新摘要追加在其后
+    assert.match(mem, /审核后的新记忆/);
+    assert.doesNotMatch(mem, /旧任务/); // 数据库是事实源，旧文件不能把未审核内容重新带回来
     assert.equal(readFileSync(join(dir, '.taskpin', 'TASKBOARD_RULES.md'), 'utf8'), '# 规则\n- 老规矩\n');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('.taskpin 迁移：新旧文件同时存在时不动旧文件（避免覆盖新内容）', () => {
+test('.taskpin 迁移：新旧文件同时存在时不动旧文件，镜像按数据库重建', () => {
   const db = freshDb();
   const dir = mkdtempSync(join(tmpdir(), 'tb-mig-'));
   try {
@@ -228,38 +369,34 @@ test('.taskpin 迁移：新旧文件同时存在时不动旧文件（避免覆�
     const p = ensureDefaultProject(db);
     updateProject(db, p.id, { mainDir: dir });
     const t = createTask(db, { projectId: p.id, title: '任务' });
-    let cur = claimTask(db, t.id);
-    cur = updateTask(db, cur.id, { version: cur.version, status: 'in_review' });
-    updateTask(db, cur.id, { version: cur.version, status: 'done' }, { by: 'user' });
+    db.prepare('INSERT INTO memories (project_id, task_id, summary, created_at, archived) VALUES (?, ?, ?, ?, 0)')
+      .run(p.id, t.id, '## 数据库记忆\n审核后内容', new Date().toISOString());
+    rebuildProjectMemoryFiles(db, p.id);
 
     // 旧文件原地保留，新摘要写进 .taskpin/ 里已有的文件
     assert.equal(readFileSync(join(dir, 'TASKBOARD_MEMORY.md'), 'utf8'), '旧根文件\n');
     const mem = readFileSync(join(dir, '.taskpin', 'TASKBOARD_MEMORY.md'), 'utf8');
-    assert.match(mem, /新文件内容/);
-    assert.match(mem, new RegExp(`## #${t.id} 任务`));
+    assert.match(mem, /数据库记忆/);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
 });
 
-test('验收落库 memories 索引表（与 md 文件同事务）', () => {
+test('重建项目记忆镜像：生效与归档条目都从 memories 索引输出', () => {
   const db = freshDb();
   const dir = mkdtempSync(join(tmpdir(), 'tb-mem-'));
   try {
     const p = ensureDefaultProject(db);
     updateProject(db, p.id, { mainDir: dir });
     const t = createTask(db, { projectId: p.id, title: '索引任务', description: '需求X' });
-    let cur = claimTask(db, t.id);
-    cur = updateTask(db, cur.id, { version: cur.version, status: 'in_review' });
-    updateTask(db, cur.id, { version: cur.version, status: 'done' }, { by: 'user' });
-
-    const rows = db.prepare('SELECT * FROM memories WHERE project_id = ?').all(p.id);
-    assert.equal(rows.length, 1);
-    assert.equal(rows[0].task_id, t.id);
-    assert.equal(rows[0].archived, 0);
-    assert.match(rows[0].summary, new RegExp(`## #${t.id} 索引任务`));
-    assert.match(rows[0].summary, /- 需求：需求X/);
-    // recentMemories 供 prompt 注入
+    const ts = new Date().toISOString();
+    db.prepare('INSERT INTO memories (project_id, task_id, summary, created_at, archived) VALUES (?, ?, ?, ?, 0)')
+      .run(p.id, t.id, '## 索引任务\n当前生效', ts);
+    db.prepare('INSERT INTO memories (project_id, task_id, summary, created_at, archived) VALUES (?, ?, ?, ?, 1)')
+      .run(p.id, t.id, '## 更早记忆\n已经归档', ts);
+    rebuildProjectMemoryFiles(db, p.id);
+    assert.match(readFileSync(join(dir, '.taskpin', 'TASKBOARD_MEMORY.md'), 'utf8'), /当前生效/);
+    assert.match(readFileSync(join(dir, '.taskpin', 'TASKBOARD_MEMORY.archive.md'), 'utf8'), /已经归档/);
     assert.equal(recentMemories(db, p.id).length, 1);
   } finally {
     rmSync(dir, { recursive: true, force: true });
@@ -272,11 +409,10 @@ test('记忆遗忘：超出 keep 的旧记忆折叠归档，主文件重写为�
   try {
     const p = ensureDefaultProject(db);
     updateProject(db, p.id, { mainDir: dir });
+    const ins = db.prepare('INSERT INTO memories (project_id, task_id, summary, created_at, archived) VALUES (?, ?, ?, ?, 0)');
     const accept = (title) => {
       const t = createTask(db, { projectId: p.id, title });
-      let cur = claimTask(db, t.id);
-      cur = updateTask(db, cur.id, { version: cur.version, status: 'in_review' });
-      updateTask(db, cur.id, { version: cur.version, status: 'done' }, { by: 'user' });
+      ins.run(p.id, t.id, `## ${title}\n审核通过的记忆`, new Date().toISOString());
     };
     accept('任务一');
     accept('任务二');

@@ -3,6 +3,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { appendFileSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, join, relative, resolve } from 'node:path';
 import { homedir } from 'node:os';
+import { createHash } from 'node:crypto';
 
 export const STATUSES = ['backlog', 'todo', 'in_progress', 'in_review', 'done', 'blocked', 'canceled'];
 export const PRIORITIES = ['low', 'normal', 'high'];
@@ -55,6 +56,7 @@ export function openDb(dbPath = defaultDbPath()) {
       version INTEGER NOT NULL DEFAULT 1,
       thread_id TEXT,
       deleted_at TEXT,
+      archived_at TEXT,
       created_at TEXT NOT NULL,
       updated_at TEXT NOT NULL
     );
@@ -78,9 +80,48 @@ export function openDb(dbPath = defaultDbPath()) {
       task_id INTEGER NOT NULL,
       summary TEXT NOT NULL,
       created_at TEXT NOT NULL,
-      archived INTEGER NOT NULL DEFAULT 0
+      archived INTEGER NOT NULL DEFAULT 0,
+      revision INTEGER NOT NULL DEFAULT 1,
+      updated_at TEXT,
+      source_analysis_id INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_memories_project ON memories(project_id, archived);
+    CREATE TABLE IF NOT EXISTS memory_analyses (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      status TEXT NOT NULL DEFAULT 'running',
+      agent TEXT NOT NULL,
+      model TEXT,
+      options TEXT NOT NULL DEFAULT '{}',
+      error TEXT,
+      created_at TEXT NOT NULL,
+      finished_at TEXT,
+      context_hash TEXT NOT NULL
+    );
+    CREATE INDEX IF NOT EXISTS idx_memory_analyses_task ON memory_analyses(task_id, id DESC);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_memory_analyses_running_task
+      ON memory_analyses(task_id) WHERE status = 'running';
+    CREATE TABLE IF NOT EXISTS memory_candidates (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      analysis_id INTEGER NOT NULL REFERENCES memory_analyses(id) ON DELETE CASCADE,
+      project_id INTEGER NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+      task_id INTEGER NOT NULL REFERENCES tasks(id) ON DELETE CASCADE,
+      relation TEXT NOT NULL,
+      title TEXT NOT NULL,
+      content TEXT NOT NULL,
+      reason TEXT NOT NULL DEFAULT '',
+      evidence TEXT NOT NULL DEFAULT '',
+      target_memory_id INTEGER REFERENCES memories(id) ON DELETE SET NULL,
+      target_revision INTEGER,
+      target_summary_snapshot TEXT,
+      decision TEXT NOT NULL DEFAULT 'pending',
+      resolved_memory_id INTEGER REFERENCES memories(id) ON DELETE SET NULL,
+      created_at TEXT NOT NULL,
+      decided_at TEXT
+    );
+    CREATE INDEX IF NOT EXISTS idx_memory_candidates_analysis ON memory_candidates(analysis_id, decision);
+    CREATE INDEX IF NOT EXISTS idx_memory_candidates_project ON memory_candidates(project_id, task_id);
     CREATE TABLE IF NOT EXISTS review_seen (
       task_id INTEGER PRIMARY KEY REFERENCES tasks(id) ON DELETE CASCADE,
       seen_at TEXT NOT NULL
@@ -156,6 +197,22 @@ export function openDb(dbPath = defaultDbPath()) {
   // 回收站：NULL = 正常任务；时间戳 = 已移入回收站，原状态保留供恢复
   if (!taskCols.includes('deleted_at')) {
     db.exec('ALTER TABLE tasks ADD COLUMN deleted_at TEXT');
+  }
+  // 归档：NULL = 看板可见；时间戳 = 已完成任务已归档，只在归档库显示且只读
+  if (!taskCols.includes('archived_at')) {
+    db.exec('ALTER TABLE tasks ADD COLUMN archived_at TEXT');
+  }
+  // 迁移：项目记忆从「验收自动追加」升级为可审核、可覆盖的知识条目。
+  const memoryCols = db.prepare('PRAGMA table_info(memories)').all().map((c) => c.name);
+  if (!memoryCols.includes('revision')) {
+    db.exec('ALTER TABLE memories ADD COLUMN revision INTEGER NOT NULL DEFAULT 1');
+  }
+  if (!memoryCols.includes('updated_at')) {
+    db.exec('ALTER TABLE memories ADD COLUMN updated_at TEXT');
+    db.exec('UPDATE memories SET updated_at = created_at WHERE updated_at IS NULL');
+  }
+  if (!memoryCols.includes('source_analysis_id')) {
+    db.exec('ALTER TABLE memories ADD COLUMN source_analysis_id INTEGER');
   }
   return db;
 }
@@ -264,8 +321,31 @@ function migrateTaskpinFiles(mainDir) {
 
 const oneLine = (s) => s.trim().replace(/\s*\n\s*/g, ' ⏎ ');
 
-const memoryHeader = (name) =>
-  `# 项目记忆 · ${name}\n\n> 由 Taskpin 自动维护：任务验收（done）时追加；仅保留最近 ${MEMORY_KEEP_FULL} 条全文，更早的折叠进 ${ARCHIVE_FILE}。\n`;
+const memoryHeader = (name, keep = MEMORY_KEEP_FULL) =>
+  `# 项目记忆 · ${name}\n\n> 由 Taskpin 维护：用户在已完成任务中整理并审核后纳入；主文件保留最近 ${keep} 条全文，更早的折叠进 ${ARCHIVE_FILE}。\n`;
+
+function projectForMemory(db, projectId) {
+  const project = db.prepare('SELECT name, main_dir FROM projects WHERE id = ?').get(projectId);
+  if (!project) throw new DbError('NOT_FOUND', `project ${projectId} not found`);
+  return project;
+}
+
+// 按 memories 索引重建主记忆文件。数据库是事实源；文件写入失败只影响人读镜像，不回滚已审核记忆。
+export function rebuildProjectMemoryFiles(db, projectId, keep = MEMORY_KEEP_FULL) {
+  const project = projectForMemory(db, projectId);
+  const dir = resolveMainDir(project);
+  migrateTaskpinFiles(dir);
+  const tp = taskpinDir(dir);
+  const rows = db.prepare('SELECT * FROM memories WHERE project_id = ? ORDER BY id').all(projectId);
+  const current = rows.filter((row) => !row.archived);
+  const archived = rows.filter((row) => row.archived);
+  const kept = current.slice(-keep);
+  writeFileSync(join(tp, MEMORY_FILE), memoryHeader(project.name, keep));
+  for (const row of kept) appendFileSync(join(tp, MEMORY_FILE), `\n${row.summary.trim()}\n`);
+  writeFileSync(join(tp, ARCHIVE_FILE), `# 项目记忆归档 · ${project.name}\n\n> 超出最近 ${keep} 条的旧记忆与历史归档记录；taskctl memory search 的全文检索仍覆盖这些条目。\n`);
+  for (const row of archived) appendFileSync(join(tp, ARCHIVE_FILE), `- ${oneLine(row.summary)}\n`);
+  return { file: join(tp, MEMORY_FILE), archive_file: join(tp, ARCHIVE_FILE), count: kept.length, archived: archived.length };
+}
 
 // 遗忘：非归档记忆超过 keep 条时，最旧的折叠为一行摘要追加到 .taskpin/TASKBOARD_MEMORY.archive.md，
 // 索引表标 archived=1，主文件按索引表重写为最近 keep 条全文。返回本次归档条数。
@@ -273,56 +353,23 @@ export function archiveProjectMemories(db, projectId, keep = MEMORY_KEEP_FULL) {
   const rows = db.prepare('SELECT * FROM memories WHERE project_id = ? AND archived = 0 ORDER BY id').all(projectId);
   if (rows.length <= keep) return 0;
   const excess = rows.slice(0, rows.length - keep);
-  const kept = rows.slice(rows.length - keep);
-  const project = db.prepare('SELECT name, main_dir FROM projects WHERE id = ?').get(projectId);
-  const tp = taskpinDir(resolveMainDir(project));
-  const archFile = join(tp, ARCHIVE_FILE);
-  if (!existsSync(archFile)) {
-    writeFileSync(archFile, `# 项目记忆归档 · ${project?.name ?? 'unknown'}\n\n> 超出最近 ${keep} 条的旧记忆折叠为一行摘要归档于此；taskctl memory search 的全文检索仍覆盖这些条目。\n`);
-  }
-  const mark = db.prepare('UPDATE memories SET archived = 1 WHERE id = ?');
-  for (const r of excess) {
-    appendFileSync(archFile, `- ${oneLine(r.summary)}\n`);
-    mark.run(r.id);
-  }
-  writeFileSync(join(tp, MEMORY_FILE), memoryHeader(project?.name ?? 'unknown'));
-  for (const r of kept) appendFileSync(join(tp, MEMORY_FILE), `\n${r.summary.trim()}\n`);
-  return excess.length;
-}
-
-// 任务验收（done）时，把任务摘要按固定结构追加到主目录 .taskpin/TASKBOARD_MEMORY.md，
-// 并与 memories 索引表落库 + 归档检查放在同一事务。写入失败不阻断状态流转，只打印错误。
-function appendProjectMemory(db, task) {
-  const project = db.prepare('SELECT name, main_dir FROM projects WHERE id = ?').get(task.project_id);
-  const dir = resolveMainDir(project);
-  migrateTaskpinFiles(dir); // 按需迁移旧布局（仅验收时触发，不扫描不相关目录）
-  const tp = taskpinDir(dir);
-  const file = join(tp, MEMORY_FILE);
-  const comments = db.prepare('SELECT author, body FROM comments WHERE task_id = ? ORDER BY id').all(task.id);
-  const agentResult = [...comments].reverse().find((c) => c.author === 'agent' && !c.body.startsWith('[runner]'));
-  const userNote = [...comments].reverse().find((c) => c.author === 'user');
-  const lines = [
-    `## #${task.id} ${task.title}`,
-    `- 验收时间：${now().slice(0, 16).replace('T', ' ')}`,
-  ];
-  if (task.description?.trim()) lines.push(`- 需求：${oneLine(task.description)}`);
-  if (agentResult) lines.push(`- 结果：${oneLine(agentResult.body)}`);
-  if (userNote) lines.push(`- 验收意见：${oneLine(userNote.body)}`);
-  const entry = lines.join('\n');
-  if (!existsSync(file)) {
-    writeFileSync(file, memoryHeader(project?.name ?? 'unknown'));
-  }
-  appendFileSync(file, `\n${entry}\n`);
-  db.exec('BEGIN');
+  const mark = db.prepare('UPDATE memories SET archived = 1, updated_at = ? WHERE id = ?');
+  const ts = now();
+  db.exec('BEGIN IMMEDIATE');
   try {
-    db.prepare('INSERT INTO memories (project_id, task_id, summary, created_at, archived) VALUES (?, ?, ?, ?, 0)')
-      .run(task.project_id, task.id, entry, now());
-    archiveProjectMemories(db, task.project_id);
+    for (const row of excess) mark.run(ts, row.id);
     db.exec('COMMIT');
   } catch (err) {
     db.exec('ROLLBACK');
     throw err;
   }
+  try {
+    rebuildProjectMemoryFiles(db, projectId, keep);
+  } catch (err) {
+    // 数据库已提交，文件只是可读镜像；调用方可另行重试重建并返回 warning。
+    console.error(`[taskboard] 重建项目记忆文件失败: ${err.message}`);
+  }
+  return excess.length;
 }
 
 // 执行 prompt 注入用：最近 N 条未归档记忆全文（按时间正序返回）
@@ -369,6 +416,336 @@ export function searchMemories(db, projectId, query, { limit = MEMORY_SEARCH_TOP
   });
   out.sort((x, y) => y.score - x.score);
   return out.slice(0, limit);
+}
+
+// ---------- 已完成任务 → 记忆整理与人工审核 ----------
+
+export const MEMORY_CANDIDATE_RELATIONS = ['new', 'duplicate', 'update', 'conflict'];
+const MEMORY_ANALYSIS_STATUSES = ['running', 'completed', 'failed', 'interrupted', 'cancelled'];
+
+function memoryAnalysisRow(db, id) {
+  const row = db.prepare('SELECT * FROM memory_analyses WHERE id = ?').get(id);
+  if (!row) return null;
+  let options = {};
+  try { options = JSON.parse(row.options || '{}'); } catch { options = {}; }
+  return { ...row, options };
+}
+
+function assertMemoryAnalysisReady(task) {
+  if (task.deleted_at) throw new DbError('TASK_DELETED', `任务 #${task.id} 已在回收站`, { current: task });
+  if (task.archived_at) throw new DbError('TASK_ARCHIVED', `任务 #${task.id} 已归档，请先恢复到已完成`, { current: task });
+  if (task.status !== 'done') {
+    throw new DbError('INVALID_TRANSITION', `只有已完成任务能整理记忆；任务 #${task.id} 当前是「${task.status}」`, { current: task });
+  }
+}
+
+export function memoryContextHash(db, taskId) {
+  const task = getTask(db, taskId);
+  const maxCommentId = db.prepare('SELECT COALESCE(MAX(id), 0) AS id FROM comments WHERE task_id = ?').get(taskId).id;
+  return createHash('sha256').update(JSON.stringify({
+    id: task.id,
+    project_id: task.project_id,
+    version: task.version,
+    status: task.status,
+    title: task.title,
+    description: task.description,
+    max_comment_id: maxCommentId,
+  })).digest('hex').slice(0, 24);
+}
+
+export function listProjectMemories(db, projectId) {
+  projectForMemory(db, projectId);
+  return db.prepare(`SELECT id, project_id, task_id, summary, created_at, archived, revision, updated_at, source_analysis_id
+    FROM memories WHERE project_id = ? ORDER BY archived ASC, id DESC`).all(projectId);
+}
+
+export function recoverInterruptedMemoryAnalyses(db, message = '服务重启，分析进程已中断，可重新整理') {
+  const ts = now();
+  const rows = db.prepare("SELECT id FROM memory_analyses WHERE status = 'running'").all();
+  const update = db.prepare("UPDATE memory_analyses SET status = 'interrupted', error = ?, finished_at = ? WHERE id = ?");
+  for (const row of rows) update.run(message, ts, row.id);
+  return rows.length;
+}
+
+export function getMemoryReview(db, taskId) {
+  const task = getTask(db, taskId);
+  const analysisRow = db.prepare('SELECT * FROM memory_analyses WHERE task_id = ? ORDER BY id DESC LIMIT 1').get(taskId);
+  const analysis = analysisRow ? memoryAnalysisRow(db, analysisRow.id) : null;
+  const candidates = analysis
+    ? db.prepare('SELECT * FROM memory_candidates WHERE analysis_id = ? ORDER BY id').all(analysis.id)
+    : [];
+  return {
+    task: { id: task.id, project_id: task.project_id, title: task.title, status: task.status, version: task.version, archived_at: task.archived_at, deleted_at: task.deleted_at },
+    analysis,
+    candidates,
+    memories: listProjectMemories(db, task.project_id),
+    context_current: analysis ? analysis.context_hash === memoryContextHash(db, task.id) : false,
+  };
+}
+
+export function createMemoryAnalysis(db, taskId, { agent, model = null, options = {} } = {}) {
+  const task = getTask(db, taskId);
+  assertMemoryAnalysisReady(task);
+  if (!AGENT_NAMES.includes(agent)) {
+    throw new DbError('VALIDATION', `unknown agent: ${agent} (${AGENT_NAMES.join('|')})`);
+  }
+  const running = db.prepare("SELECT id FROM memory_analyses WHERE task_id = ? AND status = 'running' LIMIT 1").get(taskId);
+  if (running) {
+    throw new DbError('MEMORY_ANALYSIS_IN_PROGRESS', `任务 #${taskId} 已有正在进行的记忆整理`, { analysis_id: running.id });
+  }
+  const ts = now();
+  let r;
+  try {
+    r = db.prepare(`INSERT INTO memory_analyses
+      (project_id, task_id, status, agent, model, options, created_at, context_hash)
+      VALUES (?, ?, 'running', ?, ?, ?, ?, ?)`).run(
+      task.project_id,
+      task.id,
+      agent,
+      model?.trim() || null,
+      JSON.stringify(options || {}),
+      ts,
+      memoryContextHash(db, task.id),
+    );
+  } catch (err) {
+    if (String(err.message || '').includes('memory_analyses.task_id')) {
+      throw new DbError('MEMORY_ANALYSIS_IN_PROGRESS', `任务 #${taskId} 已有正在进行的记忆整理`);
+    }
+    throw err;
+  }
+  return memoryAnalysisRow(db, Number(r.lastInsertRowid));
+}
+
+function normalizeMemoryCandidate(db, analysis, item, seenTargets) {
+  if (!item || typeof item !== 'object' || Array.isArray(item)) {
+    throw new DbError('VALIDATION', '记忆候选必须是对象');
+  }
+  const relation = String(item.relation || '').trim().toLowerCase();
+  if (!MEMORY_CANDIDATE_RELATIONS.includes(relation)) {
+    throw new DbError('VALIDATION', `未知记忆关系：${relation || '（空）'}`);
+  }
+  const title = String(item.title || '').trim();
+  const content = String(item.content || '').trim();
+  const reason = String(item.reason || '').trim();
+  const evidence = String(item.evidence || '').trim();
+  if (!title || title.length > 120) throw new DbError('VALIDATION', '记忆候选标题必填且不超过 120 字');
+  if (!content || content.length > 5000) throw new DbError('VALIDATION', '记忆候选正文必填且不超过 5000 字');
+  if (reason.length > 500) throw new DbError('VALIDATION', '记忆候选理由不超过 500 字');
+  if (evidence.length > 1000) throw new DbError('VALIDATION', '记忆候选证据不超过 1000 字');
+
+  let target = null;
+  if (relation !== 'new') {
+    const targetId = Number(item.target_memory_id);
+    if (!Number.isInteger(targetId) || targetId <= 0) {
+      throw new DbError('VALIDATION', `${relation} 候选必须引用已有记忆 target_memory_id`);
+    }
+    target = db.prepare('SELECT id, project_id, summary, revision FROM memories WHERE id = ?').get(targetId);
+    if (!target) throw new DbError('VALIDATION', `候选引用的记忆 #${targetId} 不存在`);
+    if (target.project_id !== analysis.project_id) {
+      throw new DbError('MEMORY_PROJECT_MISMATCH', `候选跨项目引用了记忆 #${targetId}`);
+    }
+    if (seenTargets.has(targetId)) {
+      throw new DbError('VALIDATION', `多个候选同时引用记忆 #${targetId}，请合并后再提交`);
+    }
+    seenTargets.add(targetId);
+  }
+  return {
+    relation,
+    title,
+    content,
+    reason,
+    evidence,
+    target_memory_id: target?.id ?? null,
+    target_revision: target?.revision ?? null,
+    target_summary_snapshot: target?.summary ?? null,
+  };
+}
+
+export function completeMemoryAnalysis(db, analysisId, items) {
+  if (!Array.isArray(items)) throw new DbError('VALIDATION', '记忆整理结果必须是数组');
+  if (items.length > 20) throw new DbError('VALIDATION', '单次最多收录 20 条候选记忆');
+  const ts = now();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const analysis = memoryAnalysisRow(db, analysisId);
+    if (!analysis) throw new DbError('NOT_FOUND', `memory analysis ${analysisId} not found`);
+    if (analysis.status !== 'running') {
+      throw new DbError('MEMORY_ANALYSIS_NOT_RUNNING', `记忆整理 #${analysisId} 当前是「${analysis.status}」`);
+    }
+    const task = getTask(db, analysis.task_id);
+    assertMemoryAnalysisReady(task);
+    if (analysis.project_id !== task.project_id) {
+      throw new DbError('MEMORY_PROJECT_MISMATCH', '分析记录与任务项目不一致');
+    }
+    if (analysis.context_hash !== memoryContextHash(db, task.id)) {
+      throw new DbError('CONTEXT_CHANGED', '任务描述或评论在分析期间发生了变化，请重新整理记忆');
+    }
+    const seenTargets = new Set();
+    const normalized = items.map((item) => normalizeMemoryCandidate(db, analysis, item, seenTargets));
+    const insert = db.prepare(`INSERT INTO memory_candidates
+      (analysis_id, project_id, task_id, relation, title, content, reason, evidence,
+       target_memory_id, target_revision, target_summary_snapshot, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`);
+    for (const item of normalized) {
+      insert.run(
+        analysis.id, analysis.project_id, analysis.task_id, item.relation,
+        item.title, item.content, item.reason, item.evidence,
+        item.target_memory_id, item.target_revision, item.target_summary_snapshot, ts,
+      );
+    }
+    const completed = db.prepare("UPDATE memory_analyses SET status = 'completed', finished_at = ?, error = NULL WHERE id = ? AND status = 'running'")
+      .run(ts, analysis.id);
+    if (completed.changes !== 1) {
+      throw new DbError('MEMORY_ANALYSIS_NOT_RUNNING', `记忆整理 #${analysisId} 已结束`);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  return getMemoryReview(db, db.prepare('SELECT task_id FROM memory_analyses WHERE id = ?').get(analysisId).task_id);
+}
+
+export function failMemoryAnalysis(db, analysisId, error, status = 'failed') {
+  if (!MEMORY_ANALYSIS_STATUSES.includes(status) || !['failed', 'interrupted', 'cancelled'].includes(status)) {
+    throw new DbError('VALIDATION', `invalid terminal analysis status: ${status}`);
+  }
+  const message = String(error || '记忆整理失败').trim().slice(0, 2000);
+  db.prepare("UPDATE memory_analyses SET status = ?, error = ?, finished_at = ? WHERE id = ? AND status = 'running'")
+    .run(status, message, now(), analysisId);
+  return memoryAnalysisRow(db, analysisId);
+}
+
+export function skipAllMemoryCandidates(db, taskId, analysisId = null) {
+  const ts = now();
+  let skipped = 0;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    const task = getTask(db, taskId);
+    assertMemoryAnalysisReady(task);
+    const analysis = analysisId
+      ? memoryAnalysisRow(db, analysisId)
+      : memoryAnalysisRow(db, db.prepare('SELECT id FROM memory_analyses WHERE task_id = ? ORDER BY id DESC LIMIT 1').get(taskId)?.id);
+    if (!analysis || analysis.task_id !== taskId) throw new DbError('NOT_FOUND', `任务 #${taskId} 没有记忆整理记录`);
+    if (analysis.project_id !== task.project_id) throw new DbError('MEMORY_PROJECT_MISMATCH', '分析记录与任务项目不一致');
+    if (analysis.status !== 'completed') {
+      throw new DbError('MEMORY_ANALYSIS_NOT_COMPLETE', `记忆整理当前是「${analysis.status}」，不能审核`);
+    }
+    if (analysis.context_hash !== memoryContextHash(db, taskId)) {
+      throw new DbError('CONTEXT_CHANGED', '任务描述或评论在整理后发生了变化，请重新整理记忆');
+    }
+    const r = db.prepare("UPDATE memory_candidates SET decision = 'skipped', decided_at = ? WHERE analysis_id = ? AND decision = 'pending'")
+      .run(ts, analysis.id);
+    skipped = r.changes;
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  return { skipped, review: getMemoryReview(db, taskId) };
+}
+
+function memorySummaryForCandidate(candidate, task) {
+  return [
+    `## ${candidate.title}`,
+    candidate.content,
+    '',
+    `> 来源：任务 #${task.id} ${task.title} · 审核纳入于 ${now().slice(0, 10)}`,
+  ].join('\n');
+}
+
+export function applyMemoryReview(db, taskId, { analysisId = null, selectedIds = [], confirmedIds = [] } = {}) {
+  if (!Array.isArray(selectedIds) || !selectedIds.length || !selectedIds.every((id) => Number.isInteger(id) && id > 0)) {
+    throw new DbError('VALIDATION', 'selectedIds 必须是非空整数数组');
+  }
+  const selected = [...new Set(selectedIds)];
+  const confirmed = new Set(Array.isArray(confirmedIds) ? confirmedIds.filter(Number.isInteger) : []);
+  const ts = now();
+  const resolutions = new Map();
+  let analysis;
+  let task;
+  let pending;
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    task = getTask(db, taskId);
+    assertMemoryAnalysisReady(task);
+    analysis = analysisId
+      ? memoryAnalysisRow(db, analysisId)
+      : memoryAnalysisRow(db, db.prepare('SELECT id FROM memory_analyses WHERE task_id = ? ORDER BY id DESC LIMIT 1').get(taskId)?.id);
+    if (!analysis || analysis.task_id !== taskId) throw new DbError('NOT_FOUND', `任务 #${taskId} 没有记忆整理记录`);
+    if (analysis.project_id !== task.project_id) throw new DbError('MEMORY_PROJECT_MISMATCH', '分析记录与任务项目不一致');
+    if (analysis.status !== 'completed') {
+      throw new DbError('MEMORY_ANALYSIS_NOT_COMPLETE', `记忆整理当前是「${analysis.status}」，不能纳入`);
+    }
+    if (analysis.context_hash !== memoryContextHash(db, taskId)) {
+      throw new DbError('CONTEXT_CHANGED', '任务描述或评论在整理后发生了变化，请重新整理记忆', { current: task });
+    }
+    pending = db.prepare("SELECT * FROM memory_candidates WHERE analysis_id = ? AND decision = 'pending' ORDER BY id").all(analysis.id);
+    const byId = new Map(pending.map((c) => [c.id, c]));
+    for (const id of selected) {
+      const candidate = byId.get(id);
+      if (!candidate) throw new DbError('MEMORY_CANDIDATE_RESOLVED', `候选 #${id} 不存在或已处理`);
+      if (candidate.project_id !== task.project_id || candidate.task_id !== taskId) {
+        throw new DbError('MEMORY_PROJECT_MISMATCH', `候选 #${id} 不属于当前任务项目`);
+      }
+      if (candidate.relation === 'duplicate') {
+        throw new DbError('VALIDATION', `候选 #${id} 判定为已有记忆重复，不能再次收录`);
+      }
+      if (['update', 'conflict'].includes(candidate.relation) && !confirmed.has(id)) {
+        throw new DbError('OVERWRITE_CONFIRM_REQUIRED', `候选 #${id} 将覆盖已有记忆，必须明确确认`);
+      }
+    }
+    for (const id of selected) {
+      const candidate = pending.find((c) => c.id === id);
+      const summary = memorySummaryForCandidate(candidate, task);
+      if (candidate.relation === 'new') {
+        const r = db.prepare(`INSERT INTO memories
+          (project_id, task_id, summary, created_at, archived, revision, updated_at, source_analysis_id)
+          VALUES (?, ?, ?, ?, 0, 1, ?, ?)`).run(task.project_id, taskId, summary, ts, ts, analysis.id);
+        resolutions.set(id, Number(r.lastInsertRowid));
+        continue;
+      }
+      const target = db.prepare('SELECT id, project_id, revision FROM memories WHERE id = ?').get(candidate.target_memory_id);
+      if (!target || target.project_id !== task.project_id) {
+        throw new DbError('MEMORY_PROJECT_MISMATCH', `候选 #${id} 的目标记忆不存在或不属于本项目`);
+      }
+      if (target.revision !== candidate.target_revision) {
+        throw new DbError('MEMORY_VERSION_CONFLICT', `候选 #${id} 的目标记忆已从 r${candidate.target_revision} 更新到 r${target.revision}，请重新整理`);
+      }
+      const r = db.prepare(`UPDATE memories SET task_id = ?, summary = ?, revision = revision + 1,
+        updated_at = ?, source_analysis_id = ? WHERE id = ? AND project_id = ? AND revision = ?`)
+        .run(taskId, summary, ts, analysis.id, target.id, task.project_id, candidate.target_revision);
+      if (r.changes !== 1) throw new DbError('MEMORY_VERSION_CONFLICT', `候选 #${id} 覆盖时发生并发冲突`);
+      resolutions.set(id, target.id);
+    }
+    const decide = db.prepare("UPDATE memory_candidates SET decision = ?, resolved_memory_id = ?, decided_at = ? WHERE id = ? AND decision = 'pending'");
+    for (const candidate of pending) {
+      const accepted = resolutions.has(candidate.id);
+      const decided = decide.run(accepted ? 'accepted' : 'skipped', resolutions.get(candidate.id) ?? null, ts, candidate.id);
+      if (decided.changes !== 1) {
+        throw new DbError('MEMORY_CANDIDATE_RESOLVED', `候选 #${candidate.id} 已被其他操作处理`);
+      }
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  let mirrorWarning = null;
+  try {
+    archiveProjectMemories(db, task.project_id);
+    rebuildProjectMemoryFiles(db, task.project_id);
+  } catch (err) {
+    mirrorWarning = `记忆已保存到数据库，但项目记忆文件重建失败：${err.message}`;
+    console.error(`[taskboard] ${mirrorWarning}`);
+  }
+  return {
+    project_id: task.project_id,
+    applied: selected.length,
+    skipped: pending.length - selected.length,
+    mirror_warning: mirrorWarning,
+    review: getMemoryReview(db, taskId),
+  };
 }
 
 export function ensureDefaultProject(db) {
@@ -484,15 +861,25 @@ export function markReviewSeen(db, taskId) {
 
 // ---------- tasks ----------
 
-export function listTasks(db, { projectId, projectIds, status, includeCanceled = true, deletedOnly = false } = {}) {
-  const where = [deletedOnly ? 'tasks.deleted_at IS NOT NULL' : 'tasks.deleted_at IS NULL'];
+export function listTasks(db, {
+  projectId, projectIds, status, includeCanceled = true,
+  deletedOnly = false, archivedOnly = false, includeArchived = false,
+} = {}) {
+  const where = [];
   const args = [];
+  if (deletedOnly) {
+    where.push('tasks.deleted_at IS NOT NULL');
+  } else {
+    where.push('tasks.deleted_at IS NULL');
+    if (archivedOnly) where.push('tasks.archived_at IS NOT NULL');
+    else if (!includeArchived) where.push('tasks.archived_at IS NULL');
+  }
   // projectIds（多选筛选，主界面项目多选用）优先于 projectId；空数组 = 不过滤
   if (projectIds != null) {
-    if (projectIds.length) { where.push(`project_id IN (${projectIds.map(() => '?').join(',')})`); args.push(...projectIds); }
-  } else if (projectId != null) { where.push('project_id = ?'); args.push(projectId); }
-  if (status) { where.push('status = ?'); args.push(status); }
-  if (!includeCanceled) { where.push("status != 'canceled'"); }
+    if (projectIds.length) { where.push(`tasks.project_id IN (${projectIds.map(() => '?').join(',')})`); args.push(...projectIds); }
+  } else if (projectId != null) { where.push('tasks.project_id = ?'); args.push(projectId); }
+  if (status) { where.push('tasks.status = ?'); args.push(status); }
+  if (!includeCanceled) { where.push("tasks.status != 'canceled'"); }
   const order = deletedOnly ? 'tasks.deleted_at DESC, tasks.id DESC' : 'tasks.id';
   const sql = `SELECT tasks.*, (SELECT COUNT(*) FROM comments WHERE comments.task_id = tasks.id) AS comment_count, (SELECT COUNT(*) FROM documents WHERE documents.task_id = tasks.id) AS document_count FROM tasks${where.length ? ' WHERE ' + where.join(' AND ') : ''} ORDER BY ${order}`;
   return db.prepare(sql).all(...args);
@@ -504,9 +891,35 @@ export function getTask(db, id) {
   return task;
 }
 
+export function assertNoMemoryAnalysisRunning(db, taskIds, action = '修改任务') {
+  const ids = Array.isArray(taskIds) ? [...new Set(taskIds.filter(Number.isInteger))] : [];
+  if (!ids.length) return;
+  const row = db.prepare(`SELECT task_id, id FROM memory_analyses
+    WHERE status = 'running' AND task_id IN (${ids.map(() => '?').join(',')})
+    ORDER BY id LIMIT 1`).get(...ids);
+  if (row) {
+    throw new DbError(
+      'MEMORY_ANALYSIS_IN_PROGRESS',
+      `任务 #${row.task_id} 正在整理记忆，完成或取消前不能${action}`,
+      { analysis_id: row.id, task_id: row.task_id },
+    );
+  }
+}
+
+// 归档与回收站是两条独立生命周期；归档任务保留完整历史，但业务写入口一律只读。
+export function assertTaskWritable(task, action = '修改') {
+  if (task.deleted_at) {
+    throw new DbError('TASK_DELETED', `任务 #${task.id} 已在回收站，请先恢复`, { current: task });
+  }
+  if (task.archived_at) {
+    throw new DbError('TASK_ARCHIVED', `任务 #${task.id} 已归档，归档任务只读；如需${action}请先恢复`, { current: task });
+  }
+  return task;
+}
+
 export function getTaskWithComments(db, id) {
   const task = db.prepare(
-    'SELECT tasks.*, projects.name AS project_name, projects.paths AS project_paths FROM tasks JOIN projects ON projects.id = tasks.project_id WHERE tasks.id = ?'
+    'SELECT tasks.*, projects.name AS project_name, projects.paths AS project_paths, projects.main_dir AS project_main_dir FROM tasks JOIN projects ON projects.id = tasks.project_id WHERE tasks.id = ?'
   ).get(id);
   if (!task) throw new DbError('NOT_FOUND', `task ${id} not found`);
   const paths = JSON.parse(task.project_paths || '[]');
@@ -547,7 +960,8 @@ export function normalizeTags(v) {
 // 状态跳转校验状态机；进入 done 必须 by === 'user'（人工验收）。
 export function updateTask(db, id, patch, { by = 'agent' } = {}) {
   const task = getTask(db, id);
-  if (task.deleted_at) throw new DbError('TASK_DELETED', `任务 #${id} 已在回收站，请先恢复`, { current: task });
+  assertNoMemoryAnalysisRunning(db, [id], '修改任务');
+  assertTaskWritable(task);
   if (patch.version == null) throw new DbError('VALIDATION', 'version is required (optimistic concurrency)');
   if (patch.version !== task.version) {
     throw new DbError('VERSION_CONFLICT', `task ${id} version conflict: expected ${task.version}, got ${patch.version}`, { current: task });
@@ -596,24 +1010,20 @@ export function updateTask(db, id, patch, { by = 'agent' } = {}) {
     if (abandonMerge) { try { db.exec('ROLLBACK TO merge_abandon'); db.exec('RELEASE merge_abandon'); } catch { /* 回滚失败则原样抛错 */ } }
     throw err;
   }
-  const updated = getTask(db, id);
-  // 验收进入 done：整理一条结构化项目记忆（失败不阻断流转）
-  if (fields.status === 'done' && task.status !== 'done') {
-    try { appendProjectMemory(db, updated); } catch (e) { console.error(`[taskboard] 项目记忆写入失败: ${e.message}`); }
-  }
-  return updated;
+  return getTask(db, id);
 }
 
 // 原子认领：单条条件 UPDATE，todo -> in_progress。不需要预先读 version。
 export function claimTask(db, id, { threadId = null } = {}) {
+  assertNoMemoryAnalysisRunning(db, [id], '认领任务');
   const ts = now();
   const r = db.prepare(
-    "UPDATE tasks SET status = 'in_progress', version = version + 1, updated_at = ?, thread_id = COALESCE(?, thread_id) WHERE id = ? AND status = 'todo' AND deleted_at IS NULL"
+    "UPDATE tasks SET status = 'in_progress', version = version + 1, updated_at = ?, thread_id = COALESCE(?, thread_id) WHERE id = ? AND status = 'todo' AND deleted_at IS NULL AND archived_at IS NULL"
   ).run(ts, threadId, id);
   if (r.changes > 0) return getTask(db, id);
   const task = db.prepare('SELECT * FROM tasks WHERE id = ?').get(id);
   if (!task) throw new DbError('NOT_FOUND', `task ${id} not found`);
-  if (task.deleted_at) throw new DbError('TASK_DELETED', `任务 #${id} 已在回收站，请先恢复`, { current: task });
+  assertTaskWritable(task);
   throw new DbError('CLAIM_CONFLICT', `task ${id} is not in todo (current: ${task.status})`, { current: task });
 }
 
@@ -655,6 +1065,7 @@ export function trashTasks(db, ids) {
   const ts = now();
   db.exec('BEGIN IMMEDIATE');
   try {
+    assertNoMemoryAnalysisRunning(db, uniq, '移入回收站');
     for (const id of uniq) {
       const t = get.get(id);
       if (!t) throw new DbError('NOT_FOUND', `task ${id} not found`);
@@ -677,6 +1088,7 @@ export function restoreTasks(db, ids) {
   const ts = now();
   db.exec('BEGIN IMMEDIATE');
   try {
+    assertNoMemoryAnalysisRunning(db, uniq, '恢复任务');
     for (const id of uniq) {
       const t = get.get(id);
       if (!t) throw new DbError('NOT_FOUND', `task ${id} not found`);
@@ -691,6 +1103,56 @@ export function restoreTasks(db, ids) {
   return { restored: uniq.length };
 }
 
+// 归档只接受已完成任务；与回收站互斥，批量操作任一失败则整体回滚。
+export function archiveTasks(db, ids) {
+  const uniq = normalizeTaskIds(ids);
+  const get = db.prepare('SELECT * FROM tasks WHERE id = ?');
+  const archive = db.prepare('UPDATE tasks SET archived_at = ?, version = version + 1, updated_at = ? WHERE id = ?');
+  const ts = now();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    assertNoMemoryAnalysisRunning(db, uniq, '归档任务');
+    for (const id of uniq) {
+      const t = get.get(id);
+      if (!t) throw new DbError('NOT_FOUND', `task ${id} not found`);
+      if (t.deleted_at) throw new DbError('TASK_DELETED', `任务 #${id} 已在回收站，不能归档`, { current: t });
+      if (t.archived_at) throw new DbError('INVALID_TRANSITION', `任务 #${id} 已归档`, { current: t });
+      if (t.status !== 'done') {
+        throw new DbError('INVALID_TRANSITION', `只有已完成任务才能归档；任务 #${id} 当前是「${t.status}」`, { current: t });
+      }
+      archive.run(ts, ts, id);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  return { archived: uniq.length };
+}
+
+export function unarchiveTasks(db, ids) {
+  const uniq = normalizeTaskIds(ids);
+  const get = db.prepare('SELECT * FROM tasks WHERE id = ?');
+  const unarchive = db.prepare('UPDATE tasks SET archived_at = NULL, version = version + 1, updated_at = ? WHERE id = ?');
+  const ts = now();
+  db.exec('BEGIN IMMEDIATE');
+  try {
+    assertNoMemoryAnalysisRunning(db, uniq, '取消归档');
+    for (const id of uniq) {
+      const t = get.get(id);
+      if (!t) throw new DbError('NOT_FOUND', `task ${id} not found`);
+      if (t.deleted_at) throw new DbError('TASK_DELETED', `任务 #${id} 已在回收站，不能恢复归档`, { current: t });
+      if (!t.archived_at) throw new DbError('INVALID_TRANSITION', `任务 #${id} 未归档`, { current: t });
+      unarchive.run(ts, id);
+    }
+    db.exec('COMMIT');
+  } catch (err) {
+    db.exec('ROLLBACK');
+    throw err;
+  }
+  return { unarchived: uniq.length };
+}
+
 // 彻底删除仅限回收站；评论、交付索引与未查看标记随外键级联，项目记忆保留
 export function deleteTasks(db, ids) {
   const uniq = normalizeTaskIds(ids);
@@ -698,6 +1160,7 @@ export function deleteTasks(db, ids) {
   const del = db.prepare('DELETE FROM tasks WHERE id = ?');
   db.exec('BEGIN IMMEDIATE');
   try {
+    assertNoMemoryAnalysisRunning(db, uniq, '彻底删除');
     for (const id of uniq) {
       const t = get.get(id);
       if (!t) throw new DbError('NOT_FOUND', `task ${id} not found`);
@@ -736,10 +1199,11 @@ export function mergeTasks(db, ids) {
   }
   db.exec('BEGIN');
   try {
+    assertNoMemoryAnalysisRunning(db, uniq, '合并任务');
     const sources = uniq.map((id) => getTask(db, id));
     const pid = sources[0].project_id; // 草案落第一个源任务的项目（允许跨项目合并）
     for (const t of sources) {
-      if (t.deleted_at) throw new DbError('TASK_DELETED', `任务 #${t.id} 已在回收站，请先恢复`, { current: t });
+      assertTaskWritable(t);
       if (!MERGEABLE_STATUSES.includes(t.status)) {
         throw new DbError('INVALID_TRANSITION', `任务 #${t.id} 是「${t.status}」，已取消/进行中的任务不能参与合并`, { current: t });
       }
@@ -778,13 +1242,15 @@ export function mergeTasks(db, ids) {
 // 同事务把源任务全部置已取消并互链评论，草案的 merged_from 清回 NULL（溯源留在评论与描述里）。
 export function confirmMerge(db, draftId) {
   const draft = getTask(db, draftId);
-  if (draft.deleted_at) throw new DbError('TASK_DELETED', `任务 #${draftId} 已在回收站，请先恢复`, { current: draft });
+  assertTaskWritable(draft);
   const mf = parseMergedFrom(draft);
   if (!mf) throw new DbError('VALIDATION', `任务 #${draftId} 不是待确认的融合草案`);
   db.exec('BEGIN');
   try {
+    assertNoMemoryAnalysisRunning(db, [draftId, ...mf.map((s) => s.id)], '确认合并');
     for (const { id, version } of mf) {
       const t = getTask(db, id);
+      assertTaskWritable(t);
       if (t.version !== version) {
         throw new DbError('VERSION_CONFLICT', `任务 #${id} 在草案生成后又有改动，草案已过期，请重新融合`, { current: t });
       }
@@ -842,10 +1308,12 @@ function withDocumentVersions(db, row) {
   };
 }
 
-export function listDocuments(db, { taskId, projectIds, includeDeleted = false } = {}) {
+export function listDocuments(db, { taskId, projectIds, includeDeleted = false, includeArchived = false } = {}) {
   const where = [];
   const args = [];
   if (!includeDeleted) where.push('tasks.deleted_at IS NULL');
+  // 全局文档库默认隐藏归档任务；任务详情传 taskId 时仍展示该任务的历史交付
+  if (!includeArchived && taskId == null) where.push('tasks.archived_at IS NULL');
   if (taskId != null) { where.push('d.task_id = ?'); args.push(taskId); }
   if (projectIds?.length) {
     where.push(`tasks.project_id IN (${projectIds.map(() => '?').join(',')})`);
@@ -891,7 +1359,7 @@ function readDocumentSource(db, taskId, sourcePath) {
   const kind = ['.html', '.htm'].includes(ext) ? 'html' : 'markdown';
   const task = db.prepare('SELECT tasks.*, projects.name AS project_name, projects.main_dir FROM tasks JOIN projects ON projects.id = tasks.project_id WHERE tasks.id = ?').get(taskId);
   if (!task) throw new DbError('NOT_FOUND', `task ${taskId} not found`);
-  if (task.deleted_at) throw new DbError('TASK_DELETED', `任务 #${taskId} 已在回收站，请先恢复`, { current: task });
+  assertTaskWritable(task, '登记交付文档');
   const mainDir = realpathSync(resolveMainDir(task));
   let filePath;
   try { filePath = realpathSync(resolve(mainDir, sourcePath.trim())); }
@@ -921,6 +1389,7 @@ export function registerDocument(db, taskId, { sourcePath, title } = {}, documen
   let snapshotPath = null;
   db.exec('BEGIN IMMEDIATE');
   try {
+    assertNoMemoryAnalysisRunning(db, [taskId], '登记交付文档');
     const ts = now();
     let doc = db.prepare('SELECT * FROM documents WHERE task_id = ? AND source_path = ?').get(taskId, source.filePath);
     if (doc) {
@@ -1028,7 +1497,8 @@ export function addComment(db, taskId, { author = 'user', body, images = [], doc
   if ((!body || !body.trim()) && images.length === 0) throw new DbError('VALIDATION', 'comment body is required');
   if (!['user', 'agent', 'system'].includes(author)) throw new DbError('VALIDATION', `invalid author: ${author}`);
   const task = getTask(db, taskId);
-  if (task.deleted_at) throw new DbError('TASK_DELETED', `任务 #${taskId} 已在回收站，请先恢复`, { current: task });
+  assertNoMemoryAnalysisRunning(db, [taskId], '写评论');
+  assertTaskWritable(task, '评论');
   const ts = now();
   const r = db.prepare('INSERT INTO comments (task_id, author, body, images, document_id, created_at) VALUES (?, ?, ?, ?, ?, ?)')
     .run(taskId, author, (body || '').trim(), JSON.stringify(images), documentId, ts);

@@ -6,10 +6,12 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { getTask, updateTask, claimTask, addComment, setTaskThread, setTaskLastRun, setTaskUsage, setTaskExecOpts, listTasks, defaultDbPath, resolveMainDir, getSettings, recentMemories, searchMemories, confirmMerge, AGENT_NAMES, DbError } from './db.mjs';
+import { getTask, updateTask, claimTask, addComment, setTaskThread, setTaskLastRun, setTaskUsage, setTaskExecOpts, listTasks, defaultDbPath, resolveMainDir, getSettings, confirmMerge, AGENT_NAMES, DbError } from './db.mjs';
+import { buildMemorySection, renderMemoryCheckProtocol } from './memory.mjs';
 import { notifyTaskFinished } from './notify.mjs';
 
 export { AGENT_NAMES };
+export { buildMemorySection } from './memory.mjs';
 
 const TASKCTL = fileURLToPath(new URL('../cli/taskctl.mjs', import.meta.url));
 
@@ -258,7 +260,7 @@ function resolveAgentBinary(agent) {
   return agent;
 }
 
-function buildCommand(agent, prompt, cwd, dbDir, { model, effort, permission, resumeId } = {}) {
+export function buildCommand(agent, prompt, cwd, dbDir, { model, effort, permission, resumeId } = {}) {
   const cmd = resolveAgentBinary(agent);
   if (agent === 'codex') {
     const args = ['exec'];
@@ -326,6 +328,36 @@ function buildCommand(agent, prompt, cwd, dbDir, { model, effort, permission, re
   throw new DbError('VALIDATION', `unknown agent: ${agent} (${AGENT_NAMES.join('|')})`);
 }
 
+// 记忆整理专用命令：只读取项目主目录，以及明确传入的附件/交付快照目录；
+// 不传看板数据库目录，避免分析进程获得写入任务库的能力。
+export function buildMemoryAnalysisCommand(agent, prompt, cwd, { model, readDirs = [] } = {}) {
+  const cmd = resolveAgentBinary(agent);
+  if (agent === 'codex') {
+    const args = ['exec', '-s', 'read-only', '--skip-git-repo-check', '-C', cwd];
+    for (const dir of [...new Set(readDirs.filter(Boolean))]) args.push('--add-dir', dir);
+    args.push('--json');
+    if (model) args.push('-m', model);
+    args.push(prompt);
+    return { cmd, args, cwd };
+  }
+  if (agent === 'kimi') {
+    const args = [];
+    if (model) args.push('-m', model);
+    args.push('-p', prompt);
+    return { cmd, args, cwd };
+  }
+  if (agent === 'reasonix') {
+    const args = ['run', '--dir', cwd, '--permission-mode', 'plan', '--output-format', 'stream-json'];
+    if (model) args.push('--model', model);
+    args.push(prompt);
+    return { cmd, args, cwd };
+  }
+  if (agent === 'dsh') {
+    return { cmd, args: ['--profile', 'headless', prompt], cwd, env: { DSH_PERMISSION_MODE: 'read-only' } };
+  }
+  throw new DbError('VALIDATION', `unknown agent: ${agent} (${AGENT_NAMES.join('|')})`);
+}
+
 // 执行 prompt 模板（内置默认）。占位符：{{task_id}} {{tctl}} {{project_name}} {{scope}} {{claim_step}}
 // （续跑/问答模板只用 {{task_id}} {{tctl}}）。用户可在设置页覆盖，存 settings 表 prompt_new/prompt_resume/prompt_qa。
 export const PROMPT_DEFAULTS = {
@@ -336,7 +368,7 @@ export const PROMPT_DEFAULTS = {
     '{{scope}}',
     '',
     '严格按以下流程执行：',
-    '1. 若当前工作目录（项目主目录）存在 .taskpin/TASKBOARD_RULES.md，先通读它——那是本项目的规则；本项目已验收任务的记忆见下方「项目记忆」节，需要更多历史细节时用 {{tctl}} memory search 检索',
+    '1. 若当前工作目录（项目主目录）存在 .taskpin/TASKBOARD_RULES.md，先通读它——那是本项目的规则；阅读下方「项目记忆」节，并执行关键词 memory search、写 [memory-check] 评论（详见末尾协议）',
     '2. {{tctl}} show {{task_id}} —— 完整阅读任务描述与全部评论（评论的 images 字段是图片绝对路径，需要时用读图工具查看）',
     '{{claim_step}}',
     '4. 验收标准检查（铁律）：若任务涉及代码改动/功能实现/文件产出（开发类），描述中必须有「验收标准」。没有 → 不要开始实现：comment（body 以 [提问] 开头，主动给出 2-4 条可验证的验收标准草案，如"运行 X 命令输出 Y"、"页面 Z 出现 W"）后 update --status blocked，等用户确认。拿不准算不算开发类时宁问勿猜；纯调研/问答类不强制',
@@ -355,7 +387,7 @@ export const PROMPT_DEFAULTS = {
     '继续看板任务 #{{task_id}}（你之前执行过，本会话是续跑）。看板 CLI：{{tctl}}',
     '严格按以下流程执行：',
     '1. {{tctl}} show --compact {{task_id}} —— 重点阅读你上次交付/提问后用户新写的评论（答复或验收意见；images 字段是图片绝对路径，用读图工具查看）。--compact 会折叠早期评论并剔除 [runner] 进程记录以节省上下文；确需全文时去掉 --compact 重读',
-    '2. 若主目录存在 .taskpin/TASKBOARD_RULES.md，按需参考；项目记忆在首轮执行时已注入（本会话上下文中已有，续跑不再重复注入），需要更多历史细节时用 {{tctl}} memory search 检索',
+    '2. 若主目录存在 .taskpin/TASKBOARD_RULES.md，按需参考；重新阅读下方「项目记忆」节，并执行关键词 memory search、写 [memory-check] 评论（详见末尾协议；续跑也必须重新核对）',
     '3. 按答复/意见继续修改，并运行相关测试自验证；开发类任务对照描述中的「验收标准」逐条验证；标准仍缺失时不要猜：comment（body 以 [提问] 开头，给出验收标准草案）后 update --status blocked 等用户确认；开工确认同样适用：用户尚未明确说过「开工」（描述或任一用户评论含「开工」二字）时不要实现，comment（body 以 [提问] 开头，概述实现计划请用户回复「开工」）后 update --status blocked 等确认',
     '4. 若本轮生成或更新了 Markdown 交付文档或 HTML 页面，必须逐份登记：{{tctl}} doc add {{task_id}} --path <项目主目录内的文件路径> --title <展示标题>（DSH 改用 taskboard_document 工具）。HTML 生成/更新后尽快登记，不必等收尾；登记返回 preview_url，交付评论附这个可点击链接。同一文件重复登记会生成新版本。HTML 须为自包含单文件（内联 CSS/JS/资源），不要引用未登记的本地相对资源',
     "5. {{tctl}} comment {{task_id}} --author agent --body '<本轮变更摘要、验证结果、验收标准逐项核对、遗留疑点>'",
@@ -370,7 +402,7 @@ export const PROMPT_DEFAULTS = {
     '你是看板任务 #{{task_id}} 的问答 Agent：只讨论不实现（不改代码、不跑测试、不动项目文件，唯一允许的写操作见第 4 步）。看板 CLI：{{tctl}}',
     '',
     '严格按以下流程执行：',
-    '1. 若当前工作目录（项目主目录）存在 .taskpin/TASKBOARD_RULES.md，先通读；项目记忆见下方「项目记忆」节，需要更多历史细节时用 {{tctl}} memory search 检索',
+    '1. 若当前工作目录（项目主目录）存在 .taskpin/TASKBOARD_RULES.md，先通读；阅读下方「项目记忆」节，并执行关键词 memory search、写 [memory-check] 评论（详见末尾协议）',
     '2. {{tctl}} show {{task_id}} —— 完整阅读任务描述与全部评论；若最近有你的 [提问]，重点读用户之后的答复',
     '3. 与用户讨论：澄清需求、目标、规则与约束、验收标准，或继续讨论你之前提出的问题。还需要用户补充时：comment（body 以 [提问] 开头，一次别问太多，给建议选项或草案），然后结束本轮等用户答复（会续跑本会话），不要修改任务状态',
     "4. 讨论充分后收尾：把结论结构化写回任务描述——{{tctl}} update {{task_id}} --if-version <当前 version> --desc '<重写后的描述，含 ## 需求 / ## 目标 / ## 规则与约束 / ## 验收标准（开发类任务必须有；给不出就先回第 3 步给草案问用户）>'；用户定下的跨任务规则可追加到主目录 .taskpin/TASKBOARD_RULES.md；收尾时提示用户：回复「开工」即启动实现（开发类任务未明确说「开工」不会动工）",
@@ -390,7 +422,7 @@ export const PROMPT_DEFAULTS = {
     '源任务：{{sources}}',
     '',
     '严格按以下流程执行：',
-    '1. 若当前工作目录存在 .taskpin/TASKBOARD_RULES.md，先通读它；项目记忆见下方「项目记忆」节，需要更多历史细节时用 {{tctl}} memory search 检索',
+    '1. 若当前工作目录存在 .taskpin/TASKBOARD_RULES.md，先通读它；阅读下方「项目记忆」节，并执行关键词 memory search、写 [memory-check] 评论（详见末尾协议）',
     '2. {{tctl}} show {{task_id}} 读草案，再逐个 {{tctl}} show <源任务id> 完整阅读描述与全部评论（含调研结论与验收标准；images 字段是图片绝对路径，需要时用读图工具查看）',
     '3. 融合（不是拼接）：识别源任务间相同的部分、或都涉及修改同一功能的部分，统一成一个大需求；进一步融合它们的修改方案——去重、统一口径、发现方案矛盾并给出取舍（取舍必须写理由）',
     '4. 无法融合（诉求互相冲突且无取舍依据）时：不要强行合并——comment（body 以 [提问] 开头，列出冲突点与可选方案）后 update --status blocked，等用户裁决',
@@ -421,15 +453,18 @@ export const AUTO_CLAIM_PROMPT = [
   '',
   '认领流程（每个任务）：',
   '1. taskctl show <id> —— 完整阅读任务描述与全部评论（评论里可能有验收标准和前轮进展；images 字段是图片绝对路径，用读图工具查看）',
-  '2. taskctl claim <id> —— 原子认领；返回 CLAIM_CONFLICT 说明已被抢走，放弃它换下一个',
-  '3. 在任务描述指定的仓库完成实现（show 返回的 project_paths 是查找范围提示，不限于此），运行相关测试自验证',
-  '4. 若生成或更新了 Markdown 交付文档或 HTML 页面，逐份执行 taskctl doc add <id> --path <项目主目录内的文件路径> --title <展示标题> 登记；HTML 生成/更新后尽快登记，不必等收尾，并把返回的 preview_url 附到评论。不要只写本地路径；同一文件重复登记会生成新版本。HTML 须为自包含单文件（内联 CSS/JS/资源），不要引用未登记的本地相对资源',
-  "5. taskctl comment <id> --author agent --body '<结果摘要：变更内容、验证命令与结果、遗留疑点>'",
-  '6. taskctl update <id> --status in_review --if-version <当前 version> —— 交付待验收',
-  '7. 需要用户决策或信息不全：comment（body 以 [提问] 开头，列出问题和可选方案）后 update --status blocked；硬阻塞同样 comment 说明后置 blocked',
+  '2. taskctl claim <id> —— 原子认领；返回 CLAIM_CONFLICT 说明已被抢走，放弃它换下一个。成功的返回里必须阅读 memory_brief',
+  '3. 从任务标题、需求和验收标准提取 2-5 个关键词，执行 taskctl memory search --project <项目ID> "<关键词>"；核对返回结果与 memory_brief',
+  '4. 开始实现前必须写一条以 [memory-check] 开头的评论，明确列出采用哪些记忆、哪些无关、是否存在冲突；没有相关记忆也必须写「未发现与本任务相关的项目记忆」',
+  '5. 在任务描述指定的仓库完成实现（show 返回的 project_paths 是查找范围提示，不限于此），运行相关测试自验证',
+  '6. 若生成或更新了 Markdown 交付文档或 HTML 页面，逐份执行 taskctl doc add <id> --path <项目主目录内的文件路径> --title <展示标题> 登记；HTML 生成/更新后尽快登记，不必等收尾，并把返回的 preview_url 附到评论。不要只写本地路径；同一文件重复登记会生成新版本。HTML 须为自包含单文件（内联 CSS/JS/资源），不要引用未登记的本地相对资源',
+  "7. taskctl comment <id> --author agent --body '<结果摘要：变更内容、验证命令与结果、遗留疑点>'",
+  '8. taskctl update <id> --status in_review --if-version <当前 version> —— 交付待验收',
+  '9. 需要用户决策或信息不全：comment（body 以 [提问] 开头，列出问题和可选方案）后 update --status blocked；硬阻塞同样 comment 说明后置 blocked',
   '',
   '铁律：',
   '- 一次只认领一个任务；永远不要置 done（done 只能由用户验收，系统也会拒绝）',
+  '- [memory-check] 是执行前硬门槛；不得省略，也不得把核对结论和结果摘要合并成一条评论',
   '- 更新必须带 --if-version；VERSION_CONFLICT 时重新 show 取最新 version 再重试，连续冲突则放弃并 comment 说明',
   '- 沟通语言：所有写回看板的内容（评论、描述重写、[提问]）一律使用中文（代码、命令、标识符除外）',
 ].join('\n');
@@ -439,23 +474,6 @@ export const PROMPT_REQUIRED_PLACEHOLDERS = ['{{task_id}}', '{{tctl}}'];
 
 function renderTemplate(tpl, vars) {
   return tpl.replace(/\{\{(\w+)\}\}/g, (m, k) => (k in vars ? vars[k] : m));
-}
-
-// 项目记忆注入（替代全量读 TASKBOARD_MEMORY.md）：最近 N 条全文 + 按任务标题/描述 BM25 检索
-// （含时间衰减）的命中条。完整历史由 agent 按需用 taskctl memory search 自查。
-export function buildMemorySection(db, projectId, task) {
-  const tctl = `node ${TASKCTL}`;
-  const recent = recentMemories(db, projectId);
-  const query = `${task.title || ''}\n${task.description || ''}`.slice(0, 500);
-  const recentIds = new Set(recent.map((r) => r.id));
-  const hits = searchMemories(db, projectId, query).filter((h) => !recentIds.has(h.id));
-  const blocks = [];
-  if (recent.length) blocks.push(`【最近验收记忆 · ${recent.length} 条】\n${recent.map((r) => r.summary.trim()).join('\n\n')}`);
-  if (hits.length) blocks.push(`【相关历史命中 · ${hits.length} 条】\n${hits.map((r) => r.summary.trim()).join('\n\n')}`);
-  return [
-    `项目记忆（本项目已验收任务的记忆；完整检索：${tctl} memory search --project ${projectId} <关键词>）：`,
-    blocks.length ? blocks.join('\n\n') : '（暂无项目记忆）',
-  ].join('\n');
 }
 
 function buildPrompt(task, projectPaths, { resume, mode, templates, agent, memorySection } = {}) {
@@ -478,10 +496,11 @@ function buildPrompt(task, projectPaths, { resume, mode, templates, agent, memor
     claim_step: claimStep,
     sources: sourceIds.length ? sourceIds.map((id) => `#${id}`).join(' ') : '（未记录，读草案描述里的「来源任务」）',
   });
-  const withMemory = memorySection ? `${prompt}\n\n${memorySection}` : prompt;
+  const memoryProtocol = renderMemoryCheckProtocol(task.id, task.project_id, agent);
+  const withMemory = [prompt, memorySection, memoryProtocol].filter(Boolean).join('\n\n');
   // dsh 沙箱内 taskctl 直写看板数据库会被权限拦截；dsh-taskpin 插件工具走 HTTP 不受限
   if (agent === 'dsh') {
-    return `${withMemory}\n\n环境提示：你运行在 DeepSeek Harness 中，已内置 taskboard_show / taskboard_comment / taskboard_update / taskboard_transition / taskboard_document 五个原生工具——回写看板（读任务/发评论/改描述/流转状态/登记交付产物）优先用工具而不是 taskctl CLI。taskboard_show 默认 compact 折叠早期评论省 token，确需全文再传 compact=false。`;
+    return `${withMemory}\n\n环境提示：你运行在 DeepSeek Harness 中，已内置 taskboard_show / taskboard_memory_search / taskboard_comment / taskboard_update / taskboard_transition / taskboard_document 六个原生工具——回写看板和检索项目记忆优先用工具而不是 taskctl CLI。taskboard_show 默认 compact 折叠早期评论省 token，确需全文再传 compact=false。`;
   }
   return withMemory;
 }
@@ -525,6 +544,7 @@ export function createRunner({ db, broadcast, dbPath, spawnFn = spawn, reapGrace
     }
     let task = getTask(db, taskId); // 不存在则抛 NOT_FOUND
     if (task.deleted_at) throw new DbError('TASK_DELETED', `任务 #${taskId} 已在回收站，请先恢复`, { current: task });
+    if (task.archived_at) throw new DbError('TASK_ARCHIVED', `任务 #${taskId} 已归档，归档任务只读；如需执行请先恢复`, { current: task });
     if (runs.has(taskId)) {
       throw new DbError('RUN_IN_PROGRESS', `task ${taskId} already has a running ${runs.get(taskId).agent}`);
     }
@@ -593,8 +613,8 @@ export function createRunner({ db, broadcast, dbPath, spawnFn = spawn, reapGrace
         mode: execMode,
         agent,
         templates: { new: settings.prompt_new, resume: settings.prompt_resume, qa: settings.prompt_qa, merge: settings.prompt_merge }, // 设置页的覆盖模板
-        // 同 agent 续跑不注入项目记忆：首轮已注入、原会话上下文里已有，重复注入纯烧 token
-        memorySection: resumeId ? null : buildMemorySection(db, task.project_id, task),
+        // 续跑、跨 agent、问答、融合一律重新注入；项目记忆是当前事实，不能假设旧会话上下文仍然可靠
+        memorySection: buildMemorySection(db, task.project_id, task, { agent }),
       });
       const { cmd, args, env } = buildCommand(agent, prompt, cwd, dbDir, { ...options, resumeId });
 

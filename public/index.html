@@ -19,6 +19,7 @@
     </div>
     <button id="select-btn" class="btn ghost" title="多选任务：可合并融合或批量移入回收站">☑</button>
     <button id="documents-btn" class="btn ghost" title="交付文档库">📄 <span id="documents-count">0</span></button>
+    <button id="archive-btn" class="btn ghost" title="归档库：查看只读的已完成任务">📦 <span id="archive-count">0</span></button>
     <button id="trash-btn" class="btn ghost" title="回收站：恢复或彻底删除任务">🗑 <span id="trash-count">0</span></button>
     <div id="quota-pill-wrap">
       <button id="quota-pill" type="button" aria-haspopup="true" aria-expanded="false" title="额度（DeepSeek / Kimi），点按查看明细">💰 …</button>
@@ -108,6 +109,19 @@
 
   <div id="drawer-backdrop" class="hidden"></div>
   <aside id="drawer" class="hidden" aria-label="任务详情"></aside>
+
+  <div id="memory-backdrop" class="hidden">
+    <section class="memory-sheet" role="dialog" aria-modal="true" aria-labelledby="memory-title">
+      <header class="memory-head">
+        <div>
+          <h2 id="memory-title">🧠 整理项目记忆</h2>
+          <p id="memory-subtitle">从已完成任务提炼可复用知识，由你决定纳入哪些</p>
+        </div>
+        <button class="close" id="memory-close" title="关闭（分析会在后台继续）">×</button>
+      </header>
+      <div class="memory-body" id="memory-body"></div>
+    </section>
+  </div>
 
   <div id="modal-backdrop" class="hidden">
     <form id="task-form" class="modal">
@@ -247,6 +261,48 @@
       <div class="documents-hint">任务保留原状态、评论和交付文档；彻底删除后不可恢复，项目记忆不受影响。</div>
       <div class="documents-list" id="trash-list"></div>
     </section>
+  </div>
+
+  <div id="archive-backdrop" class="hidden">
+    <section class="documents-library archive-library" role="dialog" aria-modal="true" aria-labelledby="archive-title">
+      <header class="documents-head">
+        <h2 id="archive-title">📦 归档库</h2>
+        <span id="archive-total"></span>
+        <button class="close" id="archive-close" title="关闭">×</button>
+      </header>
+      <div class="documents-tools">
+        <input id="archive-search" type="search" placeholder="搜索任务标题或编号…" aria-label="搜索归档任务">
+        <select id="archive-project" aria-label="按项目筛选"><option value="">全部项目</option></select>
+      </div>
+      <div class="trash-actions archive-actions">
+        <span id="archive-selected">已选 0 个</span>
+        <button class="btn ghost" id="archive-select-all">全选当前结果</button>
+        <button class="btn ghost" id="archive-restore-selected" disabled>恢复到已完成</button>
+        <button class="btn danger" id="archive-trash-selected" disabled>移入回收站</button>
+      </div>
+      <div class="documents-hint">归档任务保持只读，不参与执行、评论、合并或文档库展示；恢复后回到主看板「已完成」列。</div>
+      <div class="documents-list" id="archive-list"></div>
+    </section>
+  </div>
+
+  <div id="archive-detail-backdrop" class="hidden">
+    <article class="archive-reader" role="dialog" aria-modal="true" aria-labelledby="archive-detail-title">
+      <header class="document-reader-head archive-reader-head">
+        <span class="archive-seal">DONE</span>
+        <div class="document-heading">
+          <h2 id="archive-detail-title">正在读取归档任务…</h2>
+          <p id="archive-detail-subtitle"></p>
+        </div>
+        <button class="close" id="archive-detail-close" title="关闭">×</button>
+      </header>
+      <div class="archive-detail-meta" id="archive-detail-meta"></div>
+      <div class="archive-detail-scroll" id="archive-detail-scroll"></div>
+      <footer class="archive-reader-foot">
+        <span class="document-source" id="archive-detail-note">归档后任务只读，需要修改请先恢复到「已完成」。</span>
+        <button class="btn ghost" id="archive-detail-trash">移入回收站</button>
+        <button class="btn primary" id="archive-detail-restore">恢复到已完成</button>
+      </footer>
+    </article>
   </div>
 
   <div id="document-backdrop" class="hidden">
