@@ -14,27 +14,75 @@
   <header id="topbar">
     <div class="brand"><img class="brand-icon" src="/icon.svg" alt=""> Taskpin</div>
     <div id="project-select">
-      <button id="project-select-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-label="选择项目（可多选）"></button>
+      <button id="project-select-btn" type="button" aria-haspopup="true" aria-expanded="false" aria-label="选择项目（可多选）">
+        <span class="project-prefix" aria-hidden="true">项目</span>
+        <span id="project-select-value">全部项目</span>
+        <span class="project-caret" aria-hidden="true"></span>
+      </button>
       <div id="project-select-panel" class="hidden"></div>
     </div>
-    <button id="select-btn" class="btn ghost" title="多选任务：可合并融合或批量移入回收站">☑</button>
-    <button id="documents-btn" class="btn ghost" title="交付文档库">📄 <span id="documents-count">0</span></button>
-    <button id="archive-btn" class="btn ghost" title="归档库：查看只读的已完成任务">📦 <span id="archive-count">0</span></button>
-    <button id="trash-btn" class="btn ghost" title="回收站：恢复或彻底删除任务">🗑 <span id="trash-count">0</span></button>
+    <button id="select-btn" class="btn ghost desktop-top-action" title="多选任务：可合并融合或批量移入回收站" aria-label="多选任务">☑</button>
+    <button id="documents-btn" class="btn ghost desktop-top-action" title="交付文档库">📄 <span id="documents-count">0</span></button>
+    <button id="archive-btn" class="btn ghost desktop-top-action" title="归档库：查看只读的已完成任务">📦 <span id="archive-count">0</span></button>
+    <button id="trash-btn" class="btn ghost desktop-top-action" title="回收站：恢复或彻底删除任务">🗑 <span id="trash-count">0</span></button>
     <div id="quota-pill-wrap">
       <button id="quota-pill" type="button" aria-haspopup="true" aria-expanded="false" title="额度（DeepSeek / Kimi），点按查看明细">💰 …</button>
       <div id="quota-pop" class="hidden" role="dialog" aria-label="额度明细"></div>
     </div>
-    <button id="share-btn" class="btn ghost hidden" title="公网分享">🌐</button>
-    <button id="settings-btn" class="btn ghost" title="设置">⚙</button>
+    <button id="share-btn" class="btn ghost desktop-top-action hidden" title="公网分享" aria-label="公网分享">🌐</button>
+    <button id="settings-btn" class="btn ghost desktop-top-action" title="设置" aria-label="设置">⚙</button>
+    <button id="mobile-menu-btn" class="btn ghost" type="button" aria-label="打开工具菜单" aria-haspopup="dialog" aria-expanded="false" aria-controls="mobile-menu" title="工具菜单">☰</button>
+    <div id="mobile-menu" class="hidden" role="dialog" aria-labelledby="mobile-menu-title">
+      <div class="mobile-menu-head">
+        <div>
+          <span>Taskpin</span>
+          <h2 id="mobile-menu-title">看板工具</h2>
+        </div>
+        <button id="mobile-menu-close" type="button" aria-label="关闭工具菜单" title="关闭">×</button>
+      </div>
+      <nav class="mobile-menu-grid" aria-label="看板工具">
+        <button type="button" class="mobile-menu-item" data-mobile-action="select">
+          <span class="mobile-menu-icon" aria-hidden="true">☑</span>
+          <span class="mobile-menu-copy"><strong>多选任务</strong><small>合并或批量处理</small></span>
+        </button>
+        <button type="button" class="mobile-menu-item" data-mobile-action="documents">
+          <span class="mobile-menu-icon" aria-hidden="true">📄</span>
+          <span class="mobile-menu-copy"><strong>交付文档</strong><small>文档与页面</small></span>
+          <span id="mobile-documents-count" class="mobile-menu-count">0</span>
+        </button>
+        <button type="button" class="mobile-menu-item" data-mobile-action="archive">
+          <span class="mobile-menu-icon" aria-hidden="true">📦</span>
+          <span class="mobile-menu-copy"><strong>归档库</strong><small>查看已完成任务</small></span>
+          <span id="mobile-archive-count" class="mobile-menu-count">0</span>
+        </button>
+        <button type="button" class="mobile-menu-item" data-mobile-action="trash">
+          <span class="mobile-menu-icon" aria-hidden="true">🗑</span>
+          <span class="mobile-menu-copy"><strong>回收站</strong><small>恢复或彻底删除</small></span>
+          <span id="mobile-trash-count" class="mobile-menu-count">0</span>
+        </button>
+        <button id="mobile-share-action" type="button" class="mobile-menu-item hidden" data-mobile-action="share">
+          <span class="mobile-menu-icon" aria-hidden="true">🌐</span>
+          <span class="mobile-menu-copy"><strong>公网分享</strong><small>生成访问链接</small></span>
+        </button>
+        <button type="button" class="mobile-menu-item" data-mobile-action="settings">
+          <span class="mobile-menu-icon" aria-hidden="true">⚙</span>
+          <span class="mobile-menu-copy"><strong>设置</strong><small>项目、Agent 与显示</small></span>
+        </button>
+      </nav>
+    </div>
   </header>
 
   <main id="board" aria-label="任务看板"></main>
 
-  <div id="batch-bar" class="hidden" role="toolbar" aria-label="多选操作">
-    <span id="batch-count">已选 0 个</span>
-    <button class="btn primary" id="batch-merge" title="把勾选的 2~5 个任务合并融合成一个新需求（先出草案，确认后原任务才取消）">🧬 合并融合</button>
-    <button class="btn danger" id="batch-trash" disabled>🗑 移入回收站</button>
+  <div id="batch-bar" class="hidden" role="toolbar" aria-label="多选操作" aria-describedby="batch-hint">
+    <div class="batch-summary">
+      <span id="batch-count" aria-live="polite">已选 0 个</span>
+      <span id="batch-hint">勾选 2~5 个任务可合并</span>
+    </div>
+    <div class="batch-actions">
+      <button class="btn primary" id="batch-merge" title="把勾选的 2~5 个任务合并融合成一个新需求（先出草案，确认后原任务才取消）"><span aria-hidden="true">🧬</span> 合并融合</button>
+      <button class="btn danger" id="batch-trash" disabled><span aria-hidden="true">🗑</span> 移入回收站</button>
+    </div>
     <button class="btn ghost" id="batch-exit">退出多选</button>
   </div>
 
@@ -316,12 +364,14 @@
         <select id="document-version" aria-label="选择文档版本"></select>
         <button class="btn ghost active" type="button" id="document-rendered">阅读</button>
         <button class="btn ghost" type="button" id="document-raw">原文</button>
+        <button class="btn ghost hidden" type="button" id="document-mindmap-btn">脑图</button>
         <span class="document-tools-spacer"></span>
         <button class="btn ghost" type="button" id="document-copy-link">复制链接</button>
       </div>
       <div class="document-version-note" id="document-version-note"></div>
       <div class="document-scroll" id="document-scroll">
         <div class="document-markdown" id="document-content"></div>
+        <div class="mindmap-wrap hidden" id="document-mindmap"></div>
         <iframe class="document-preview hidden" id="document-preview" title="HTML 交付页面" sandbox="allow-scripts allow-modals allow-popups allow-downloads" referrerpolicy="no-referrer"></iframe>
         <pre class="document-raw hidden" id="document-raw-content"></pre>
       </div>

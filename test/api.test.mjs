@@ -1442,43 +1442,6 @@ test('quota 端点：返回各家额度结构', async () => {
   }
 });
 
-test('TTS 后备端点：能力探测、参数校验、Windows 上真实合成 wav', async () => {
-  const cap = await req('GET', '/api/tts');
-  assert.equal(cap.status, 200);
-  assert.equal(typeof cap.data.available, 'boolean');
-
-  const empty = await req('POST', '/api/tts', { text: '   ' });
-  assert.equal(empty.status, 400);
-  assert.equal(empty.data.error.code, 'VALIDATION');
-  const tooLong = await req('POST', '/api/tts', { text: '长'.repeat(501) });
-  assert.equal(tooLong.status, 400);
-
-  if (process.platform !== 'win32') {
-    assert.equal(cap.data.available, false); // 非 Windows 服务端不可用，前端走提示
-    return;
-  }
-  assert.equal(cap.data.available, true);
-  const res = await fetch(`${base}/api/tts`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ text: '测试' }),
-  });
-  assert.equal(res.status, 200);
-  assert.match(res.headers.get('content-type'), /audio\/wav/);
-  const buf = Buffer.from(await res.arrayBuffer());
-  assert.equal(buf.subarray(0, 4).toString('ascii'), 'RIFF'); // 合法 wav 头
-  // 命中缓存的第二次请求应明显更快且内容一致
-  const t0 = Date.now();
-  const res2 = await fetch(`${base}/api/tts`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ text: '测试' }),
-  });
-  const buf2 = Buffer.from(await res2.arrayBuffer());
-  assert.ok(Date.now() - t0 < 3000);
-  assert.deepEqual(buf2, buf);
-});
-
 test('评论顺序：问答多轮交错，详情接口严格按提交先后返回（agent 读评论的顺序保证）', async () => {
   const { data: projects } = await req('GET', '/api/projects');
   const created = await req('POST', '/api/tasks', { project_id: projects[0].id, title: '顺序任务' });

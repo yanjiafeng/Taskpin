@@ -1,6 +1,7 @@
 // 看板前端：项目切换、列渲染、拖拽/按钮改状态、详情抽屉、SSE 实时刷新。
 import { fmtDateTime, fmtClock } from './timefmt.js';
 import { htmlSrcdoc } from './html-preview.js';
+import { parseMindmapOutline, mdToMindmap, mountMindmap } from './mindmap.js';
 
 const COLUMNS = ['backlog', 'todo', 'in_progress', 'blocked', 'in_review', 'done'];
 // 状态元数据：label 用于展示，desc 为列头说明文字；颜色由 CSS 按 data-col/data-status 渲染
@@ -30,6 +31,17 @@ const $ = (sel) => document.querySelector(sel);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => (
   { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
 ));
+// esc 的逆操作（md() 里 ```mindmap 块内容已被转义，解析脑图大纲前还原）
+const unesc = (s) => String(s ?? '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+
+// 把容器内所有 ```mindmap 占位块渲染成交互脑图（innerHTML 重建后调用）
+function hydrateMindmaps(rootEl) {
+  rootEl.querySelectorAll('.mindmap-block[data-mm]').forEach((el) => {
+    let tree = null;
+    try { tree = parseMindmapOutline(decodeURIComponent(el.dataset.mm)); } catch { tree = null; }
+    mountMindmap(el, tree);
+  });
+}
 
 // 轻量 markdown 渲染（评论正文用）：先整体转义防 XSS，再转换语法。
 // 支持：围栏/行内代码、标题(# ~ ####)、无序/有序列表、**加粗**、*斜体*、http(s) 与站内 / 开头链接。
@@ -40,7 +52,14 @@ function md(src) {
   const stash = [];
   const keep = (html) => { stash.push(html); return `\u0001${stash.length - 1}\u0002`; };
   let text = esc(raw);
-  text = text.replace(/```[^\n`]*\n?([\s\S]*?)```/g, (m, code) => keep(`<pre class="md-code"><code>${code.replace(/\n$/, '')}</code></pre>`));
+  // ```mindmap 围栏块：缩进大纲 → 可折叠脑图（innerHTML 后由 hydrateMindmaps 挂载）；
+  // 块内容已被 esc 转义，这里反转义回原文编码进 data 属性
+  text = text.replace(/```([^\n`]*)\n?([\s\S]*?)```/g, (m, info, code) => {
+    if (info.trim().toLowerCase() === 'mindmap') {
+      return keep(`<div class="mindmap-block" data-mm="${encodeURIComponent(unesc(code))}"></div>`);
+    }
+    return keep(`<pre class="md-code"><code>${code.replace(/\n$/, '')}</code></pre>`);
+  });
   text = text.replace(/`([^`\n]+)`/g, (m, code) => keep(`<code class="md-inline">${code}</code>`));
   text = text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+|\/[^)\s]+)\)/g, (m, label, url) => keep(`<a href="${url}" target="_blank" rel="noopener noreferrer">${label}</a>`));
   const inline = (s) => s
@@ -84,6 +103,7 @@ const state = {
   projects: [],
   projectIds: loadProjectIds(), // 多选项目筛选（[] = 全部项目），持久化在 localStorage
   projectPanelOpen: false, // 多选面板展开状态（SSE/项目重载重渲时保持）
+  mobileMenuOpen: false,
   tasks: [],
   documents: [], // 全部交付文档的索引（内容按需打开时加载）
   archive: [], // 已完成且已归档的任务索引；只在归档库展示
@@ -300,6 +320,9 @@ async function loadTasks() {
   $('#documents-count').textContent = String(state.documents.length);
   $('#archive-count').textContent = String(state.archive.length);
   $('#trash-count').textContent = String(state.trash.length);
+  $('#mobile-documents-count').textContent = String(state.documents.length);
+  $('#mobile-archive-count').textContent = String(state.archive.length);
+  $('#mobile-trash-count').textContent = String(state.trash.length);
   renderBoard();
   updateBatchBar();
   if (!$('#trash-backdrop').classList.contains('hidden')) renderTrash();
@@ -378,7 +401,7 @@ function renderProjectSelect() {
   const btn = $('#project-select-btn');
   const panel = $('#project-select-panel');
   const n = state.projectIds.length;
-  btn.textContent = n === 0 ? '全部项目'
+  $('#project-select-value').textContent = n === 0 ? '全部项目'
     : n === 1 ? (state.projects.find((p) => p.id === state.projectIds[0])?.name ?? '全部项目')
     : `${n} 个项目`;
   btn.setAttribute('aria-expanded', state.projectPanelOpen ? 'true' : 'false');
@@ -650,6 +673,7 @@ function toggleSelectMode(on = !state.selectMode) {
   state.selectMode = on;
   if (!on) state.selected.clear();
   $('#select-btn').classList.toggle('active', on);
+  document.body.classList.toggle('batch-active', on);
   renderBoard();
   updateBatchBar();
 }
@@ -662,6 +686,12 @@ function updateBatchBar() {
   $('#batch-count').textContent = `已选 ${n} 个`;
   const selectedTasks = state.tasks.filter((t) => state.selected.has(t.id));
   const canMerge = n >= 2 && n <= 5 && selectedTasks.every((t) => MERGEABLE_STATUSES.includes(t.status));
+  const hint = n === 0 ? '勾选 2~5 个任务可合并'
+    : n === 1 ? '再勾选 1 个任务可合并'
+    : n > 5 ? '一次最多合并 5 个任务'
+    : canMerge ? '可合并为一个融合草案'
+    : '当前选择不可合并';
+  $('#batch-hint').textContent = hint;
   const mergeBtn = $('#batch-merge');
   mergeBtn.disabled = !canMerge;
   mergeBtn.title = canMerge
@@ -723,7 +753,6 @@ async function openDrawer(id) {
 }
 
 function closeDrawer() {
-  stopSpeak(); // 关抽屉时停止播报
   state.openTaskId = null;
   state.openTask = null;
   pendingFiles = []; // 未发送的附件随抽屉关闭丢弃
@@ -1161,159 +1190,6 @@ function bindMemoryReviewUi() {
         .map((candidate) => candidate.id));
       renderMemoryReview();
     }
-  });
-}
-
-// ---------- 语音播报（免费、不烧 token；双链路） ----------
-// 主链路：浏览器内置 Web Speech API（离线、手机本机发声）；
-// 后备：浏览器不支持 speechSynthesis 时，服务端 Windows SAPI 离线合成 wav 逐句播放（server/tts.mjs）。
-// 评论 markdown → 可朗读纯文本：围栏代码块不读，表格竖线变停顿，去掉语法符号
-function mdToSpeech(src) {
-  let text = String(src ?? '');
-  text = text.replace(/```[\s\S]*?```/g, ' '); // 围栏代码块不朗读
-  text = text.replace(/`([^`\n]+)`/g, '$1'); // 行内代码去反引号、保留内容
-  text = text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^)\s]+|\/[^)\s]+)\)/g, '$1'); // 链接只读文字
-  text = text.replace(/^To resume this session:.*$/gm, ' '); // [runner] 尾部的续跑提示不读
-  text = text.replace(/^\s*\|[\s:|-]*-[\s:|-]*\|\s*$/gm, ' '); // 表格分隔行
-  text = text.replace(/^\s*\|(.*)\|\s*$/gm, (m, inner) => // 表格行：单元格用顿号连读
-    inner.split('|').map((c) => c.trim()).filter(Boolean).join('，'));
-  text = text.replace(/^#{1,4}\s+/gm, ''); // 标题井号
-  text = text.replace(/^\s*[-*]\s+/gm, ''); // 无序列表标记
-  text = text.replace(/^\s*\d+[.)]\s+/gm, ''); // 有序列表标记
-  text = text.replace(/\*\*([^*\n]+)\*\*/g, '$1'); // 加粗
-  text = text.replace(/\*([^*\n]+)\*/g, '$1'); // 斜体
-  return text;
-}
-
-// 按句切分（中英文句读 + 换行），超长句再按逗号/顿号/冒号拆——
-// 逐句 speak 既让停顿自然，也规避 Chrome 长 utterance 约 15s 被掐断的问题
-function splitSpeech(text) {
-  const out = [];
-  for (const seg of String(text).match(/[^。！？!?；;\n]+[。！？!?；;]?/g) || []) {
-    const s = seg.trim();
-    if (!s) continue;
-    if (s.length <= 120) { out.push(s); continue; }
-    for (const sub of s.match(/[^，,、：:]+[，,、：:]?/g) || []) {
-      const t = sub.trim();
-      if (t) out.push(t);
-    }
-  }
-  return out;
-}
-
-// 挑中文语音：优先自然/神经音源，选定后存 localStorage 保持稳定；列表未就绪时返回 null 用浏览器默认
-function pickZhVoice() {
-  const voices = speechSynthesis.getVoices();
-  if (!voices.length) return null;
-  const saved = localStorage.getItem('taskboard_tts_voice');
-  if (saved) {
-    const v = voices.find((x) => x.voiceURI === saved);
-    if (v) return v;
-  }
-  const zh = voices.filter((v) => /^zh([-_]|$)/i.test(v.lang));
-  const pool = zh.length ? zh : voices;
-  const best = pool.find((v) => /natural|neural|xiaoxiao|siri|tingting|online/i.test(v.name)) || pool[0];
-  if (best) localStorage.setItem('taskboard_tts_voice', best.voiceURI);
-  return best || null;
-}
-
-const tts = { speaking: false, pending: 0, audio: null };
-
-function setTtsBtn(speaking) {
-  const btn = $('#tts-btn');
-  if (btn) {
-    btn.textContent = speaking ? '⏹ 停止' : '🔊 播报';
-    btn.classList.toggle('speaking', speaking);
-  }
-}
-
-function stopSpeak() {
-  tts.speaking = false;
-  tts.pending = 0;
-  if ('speechSynthesis' in window) speechSynthesis.cancel();
-  if (tts.audio) { tts.audio.pause(); tts.audio = null; } // 服务端后备链路正在播的音频
-  setTtsBtn(false);
-}
-
-// 朗读一组评论里所有 Agent 发言；播报中再次点击 = 中断
-function toggleSpeak(comments) {
-  if (tts.speaking) { stopSpeak(); return; }
-  const text = comments.filter((c) => c.author === 'agent').map((c) => mdToSpeech(c.body)).join('\n');
-  const sentences = splitSpeech(text);
-  if (!sentences.length) { toast('最新一轮没有可朗读的 Agent 回答'); return; }
-  if ('speechSynthesis' in window) speakLocal(sentences);
-  else speakServer(sentences); // 后备：浏览器不支持 speechSynthesis 时走服务端合成
-}
-
-// 主链路：浏览器内置 speechSynthesis（免费、离线、移动端本机发声）
-function speakLocal(sentences) {
-  speechSynthesis.cancel();
-  const voice = pickZhVoice();
-  const rate = Number(localStorage.getItem('taskboard_tts_rate')) || 1;
-  tts.speaking = true;
-  tts.pending = sentences.length;
-  setTtsBtn(true);
-  const done = () => {
-    tts.pending -= 1;
-    if (tts.pending <= 0) {
-      tts.speaking = false;
-      tts.pending = 0;
-      setTtsBtn(false);
-    }
-  };
-  for (const s of sentences) {
-    const u = new SpeechSynthesisUtterance(s);
-    if (voice) u.voice = voice;
-    u.lang = voice?.lang || 'zh-CN';
-    u.rate = rate;
-    u.onend = done;
-    u.onerror = done;
-    speechSynthesis.speak(u);
-  }
-}
-
-// 后备链路：浏览器不支持 speechSynthesis（部分安卓 WebView/小众浏览器）时，
-// 逐句请求服务端（Windows SAPI）离线合成的 wav，用 <audio> 顺序播放
-async function speakServer(sentences) {
-  const rate = Number(localStorage.getItem('taskboard_tts_rate')) || 1;
-  tts.speaking = true;
-  setTtsBtn(true);
-  for (const s of sentences) {
-    if (!tts.speaking) break;
-    try {
-      const res = await fetch(`/api/tts${tokenQS()}`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ text: s, rate }),
-      });
-      if (res.status === 501) {
-        toast('浏览器不支持语音合成，服务端语音合成也不可用（仅 Windows 服务端支持）', 'error');
-        break;
-      }
-      if (!res.ok) { toast(`语音合成失败（${res.status}）`, 'error'); break; }
-      await playBlob(await res.blob());
-    } catch {
-      if (tts.speaking) toast('语音合成请求失败', 'error');
-      break;
-    }
-  }
-  tts.speaking = false;
-  setTtsBtn(false);
-}
-
-function playBlob(blob) {
-  return new Promise((resolve) => {
-    const audio = new Audio(URL.createObjectURL(blob));
-    tts.audio = audio;
-    const done = () => {
-      if (tts.audio === audio) tts.audio = null;
-      URL.revokeObjectURL(audio.src);
-      resolve();
-    };
-    audio.onended = done;
-    audio.onerror = done;
-    audio.onpause = done; // stopSpeak 触发的 pause 也要解除 await，让循环看到 speaking=false 退出
-    audio.play().catch(done);
   });
 }
 
@@ -1874,6 +1750,7 @@ function renderArchiveDetail(task) {
   $('#archive-detail-scroll').querySelectorAll('.comment-img').forEach((img) => {
     img.onclick = () => openLightbox(img.src);
   });
+  hydrateMindmaps($('#archive-detail-scroll'));
   $('#archive-detail-close').focus({ preventScroll: true });
 }
 
@@ -2022,7 +1899,10 @@ function renderDocumentReader() {
     $('#document-open-preview').removeAttribute('href');
     $('#document-preview').srcdoc = '';
     $('#document-content').innerHTML = md(doc.content);
+    hydrateMindmaps($('#document-content'));
   }
+  // 「脑图」视图：仅 MD 且能解析出标题/列表层级时提供
+  $('#document-mindmap-btn').classList.toggle('hidden', html || !mdToMindmap(doc.content, { title: doc.title }));
   $('#document-raw-content').textContent = doc.content;
   $('#document-scroll').classList.toggle('is-html', html);
   setDocumentReaderMode('rendered');
@@ -2030,12 +1910,18 @@ function renderDocumentReader() {
 
 function setDocumentReaderMode(mode) {
   const raw = mode === 'raw';
+  const map = mode === 'mindmap';
   const html = state.openDocument?.kind === 'html';
-  $('#document-content').classList.toggle('hidden', raw || html);
-  $('#document-preview').classList.toggle('hidden', raw || !html);
+  $('#document-content').classList.toggle('hidden', raw || html || map);
+  $('#document-preview').classList.toggle('hidden', raw || !html || map);
   $('#document-raw-content').classList.toggle('hidden', !raw);
-  $('#document-rendered').classList.toggle('active', !raw);
+  $('#document-mindmap').classList.toggle('hidden', !map);
+  $('#document-rendered').classList.toggle('active', !raw && !map);
   $('#document-raw').classList.toggle('active', raw);
+  $('#document-mindmap-btn').classList.toggle('active', map);
+  if (map && state.openDocument) {
+    mountMindmap($('#document-mindmap'), mdToMindmap(state.openDocument.content, { title: state.openDocument.title }));
+  }
   $('#document-scroll').scrollTop = 0;
 }
 
@@ -2063,6 +1949,8 @@ function showDocumentLoading() {
   $('#document-raw-content').classList.add('hidden');
   $('#document-raw-content').textContent = '';
   $('#document-content').classList.remove('hidden');
+  $('#document-mindmap').classList.add('hidden');
+  $('#document-mindmap-btn').classList.add('hidden');
   $('#document-open-preview').classList.add('hidden');
   setDocumentLoading(true);
 }
@@ -2282,9 +2170,6 @@ function renderDrawer() {
   // 答复入口已合并到底部评论框（答复模式，见下方 composer）：存在未答复 [提问] 时，
   // 唯一输入框提交 = 发评论 + 自动续跑，不再在提问下方渲染第二个输入框
   const renderRange = (list) => list.map(commentHtml).join('');
-  const ttsBtn = latestRound.some((c) => c.author === 'agent' && c.body.trim())
-    ? ' <button type="button" class="tts-btn" id="tts-btn" title="朗读最新一轮的 Agent 回答（再次点击中断）">🔊 播报</button>'
-    : '';
   // 历史评论默认折叠：只显示「最新一轮」，更早评论收进折叠条，点击展开按原顺序显示；
   // 展开状态存 state.historyOpen，SSE/轮询重渲时保持
   const histHtml = history.length
@@ -2292,7 +2177,7 @@ function renderDrawer() {
        <div id="hist-list"${state.historyOpen ? '' : ' class="hidden"'}>${renderRange(history)}</div>`
     : '';
   const commentsHtml = t.comments.length
-    ? `<div class="latest-round"><div class="lr-tag">◆ 最新一轮${ttsBtn}</div>${renderRange(latestRound)}</div>${histHtml}`
+    ? `<div class="latest-round"><div class="lr-tag">◆ 最新一轮</div>${renderRange(latestRound)}</div>${histHtml}`
     : '<div style="color:var(--text-dim)">暂无评论</div>';
 
   // 上下文大小：优先用最近执行从 agent 输出解析到的会话用量（tasks.usage，codex/reasonix 有，kimi 无）；
@@ -2408,8 +2293,6 @@ function renderDrawer() {
   }
 
   $('#drawer .close').onclick = closeDrawer;
-  // 🔊 语音播报：朗读最新一轮 Agent 回答（再次点击中断）
-  $('#tts-btn')?.addEventListener('click', () => toggleSpeak(latestRound));
   // 历史评论折叠条：展开/收起（状态存 state.historyOpen，重渲时保持）
   $('#hist-toggle')?.addEventListener('click', () => {
     state.historyOpen = !state.historyOpen;
@@ -2420,6 +2303,8 @@ function renderDrawer() {
   $('#drawer').querySelectorAll('.comment-img').forEach((img) => {
     img.onclick = () => openLightbox(img.src);
   });
+  // 评论/描述里的 ```mindmap 块 → 可折叠脑图
+  hydrateMindmaps($('#drawer'));
   // 标签编辑：× 删除；输入框按 Enter 或逗号加入（即时去重/超限提示；本地 DOM 态，「保存修改」才提交）
   const drawerTagList = () => [...$('#d-tags').querySelectorAll('.d-tag')].map((el) => el.dataset.tag);
   const addDrawerTag = (raw) => {
@@ -3045,6 +2930,35 @@ function setQuotaPop(open) {
   $('#quota-pill').setAttribute('aria-expanded', String(open));
 }
 
+function setMobileMenu(open, restoreFocus = false) {
+  const menu = $('#mobile-menu');
+  const btn = $('#mobile-menu-btn');
+  state.mobileMenuOpen = open;
+  menu.classList.toggle('hidden', !open);
+  btn.setAttribute('aria-expanded', String(open));
+  if (open) {
+    setProjectPanel(false);
+    setQuotaPop(false);
+    $('#mobile-menu-close').focus({ preventScroll: true });
+  } else if (restoreFocus) {
+    btn.focus({ preventScroll: true });
+  }
+}
+
+function runMobileMenuAction(action) {
+  const targetId = {
+    select: 'select-btn',
+    documents: 'documents-btn',
+    archive: 'archive-btn',
+    trash: 'trash-btn',
+    share: 'share-btn',
+    settings: 'settings-btn',
+  }[action];
+  if (!targetId) return;
+  setMobileMenu(false);
+  requestAnimationFrame(() => $(`#${targetId}`)?.click());
+}
+
 // ---------- 新建任务弹窗 ----------
 function openTaskForm(status = 'todo') {
   $('#tf-status').value = status;
@@ -3191,6 +3105,7 @@ function init() {
   // 点面板外任意处或按 Esc 收起
   $('#project-select-btn').onclick = (e) => {
     e.stopPropagation();
+    setMobileMenu(false);
     setProjectPanel(!state.projectPanelOpen);
   };
   $('#project-select-panel').addEventListener('change', (e) => {
@@ -3199,9 +3114,23 @@ function init() {
   });
   document.addEventListener('click', (e) => {
     if (state.projectPanelOpen && !e.target.closest('#project-select')) setProjectPanel(false);
+    if (state.mobileMenuOpen && !e.target.closest('#mobile-menu') && !e.target.closest('#mobile-menu-btn')) {
+      setMobileMenu(false);
+    }
   });
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && state.projectPanelOpen) setProjectPanel(false);
+    if (e.key !== 'Escape') return;
+    if (state.mobileMenuOpen) setMobileMenu(false, true);
+    else if (state.projectPanelOpen) setProjectPanel(false);
+  });
+  $('#mobile-menu-btn').onclick = (e) => {
+    e.stopPropagation();
+    setMobileMenu(!state.mobileMenuOpen, state.mobileMenuOpen);
+  };
+  $('#mobile-menu-close').onclick = () => setMobileMenu(false, true);
+  $('#mobile-menu').addEventListener('click', (e) => {
+    const action = e.target.closest('[data-mobile-action]');
+    if (action) runMobileMenuAction(action.dataset.mobileAction);
   });
   $('#settings-btn').onclick = openSettings;
   // 交付文档：顶栏文档库、评论/任务文档卡共用一个阅读器；链接 hash 可跨设备打开同一版本
@@ -3226,6 +3155,7 @@ function init() {
   $('#document-version').onchange = (e) => openDocument(state.openDocument.id, Number(e.target.value));
   $('#document-rendered').onclick = () => setDocumentReaderMode('rendered');
   $('#document-raw').onclick = () => setDocumentReaderMode('raw');
+  $('#document-mindmap-btn').onclick = () => setDocumentReaderMode('mindmap');
   $('#document-copy-link').onclick = () => {
     const doc = state.openDocument;
     if (!doc) return;
@@ -3340,6 +3270,7 @@ function init() {
   const quotaWrap = $('#quota-pill-wrap');
   $('#quota-pill').onclick = (e) => {
     e.stopPropagation();
+    setMobileMenu(false);
     setQuotaPop($('#quota-pop').classList.contains('hidden'));
   };
   document.addEventListener('click', (e) => {
@@ -3352,6 +3283,9 @@ function init() {
     quotaWrap.addEventListener('mouseenter', () => setQuotaPop(true));
     quotaWrap.addEventListener('mouseleave', () => setQuotaPop(false));
   }
+  matchMedia('(max-width: 768px)').addEventListener('change', (e) => {
+    if (!e.matches && state.mobileMenuOpen) setMobileMenu(false);
+  });
   loadQuota();
   setInterval(() => loadQuota(), QUOTA_POLL_MS);
   // 切回页面时对齐一次数据（移动端浏览器挂起 SSE 期间的变更兜底）
@@ -3362,6 +3296,7 @@ function init() {
   // 公网分享按钮只在本机访问（localhost/127/::1）时显示——隧道那端就是手机，不需要分享入口
   const isLocalAccess = ['localhost', '127.0.0.1', '::1', '[::1]'].includes(location.hostname);
   $('#share-btn').classList.toggle('hidden', !isLocalAccess);
+  $('#mobile-share-action').classList.toggle('hidden', !isLocalAccess);
   $('#share-btn').onclick = openShare;
   $('#share-close').onclick = closeShare;
   // 所有对话框：点击背板（其他区域）不自动关闭，只能点按钮或 Esc，防误触

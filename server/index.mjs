@@ -12,7 +12,6 @@ import { createRunner } from './runner.mjs';
 import { createMemoryAnalysisService } from './memory-analysis.mjs';
 import { createTunnel } from './tunnel.mjs';
 import { createQuota } from './quota.mjs';
-import { createTts } from './tts.mjs';
 
 const PUBLIC_DIR = fileURLToPath(new URL('../public', import.meta.url));
 
@@ -101,8 +100,6 @@ export function createApp({ dbPath, spawnFn, port, attachmentsDir, documentsDir,
     attachmentsDir: resolvedAttachmentsDir,
     documentsDir: resolvedDocumentsDir,
     quota: quota ?? createQuota({ getGenispaceKey: () => getSettings(db).genispace_key }),
-    // TTS 合成缓存放数据库目录旁（:memory: 测试库落到系统临时目录）
-    tts: createTts({ cacheDir: resolvedDbPath === ':memory:' ? undefined : join(dirname(resolvedDbPath), 'tts-cache') }),
   });
 
   // 外部写入监听：taskctl CLI 直写 SQLite 不经过本进程，无法触发上面的 broadcast；
